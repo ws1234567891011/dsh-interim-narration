@@ -5,7 +5,7 @@
 ## 开发环境
 
 - Node.js ≥ 20（仅用于跑测试；插件本身由 DSH 宿主加载）
-- 任意 DSH 0.2.x 安装（桌面版或 headless profile 均可）
+- 任意 DSH 0.2.x 或 0.3.x 安装（桌面版或 headless profile 均可）
 
 ```bash
 git clone https://github.com/ws1234567891011/dsh-interim-narration.git

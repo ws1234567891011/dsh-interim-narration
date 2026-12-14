@@ -137,7 +137,7 @@ Since 1.0.0 this project follows semantic versioning: within 1.x no existing opt
 
 ## Compatibility
 
-- DSH `0.2.x` (verified on 0.2.1-rc.2 and 0.2.1-rc.3). `package.json` declares a machine-readable `dsh.engines.dsh`, which the plugin manager checks before install.
+- DSH `0.2.x` (verified on 0.2.1-rc.2 and 0.2.1-rc.3) and `0.3.x` (verified on 0.3.0-rc.2). `package.json` declares a machine-readable `dsh.engines.dsh`, which the plugin manager checks before install.
 - Needs the host `systemPrompt` service. The settings page needs the settings services (`configForms` + `plugins.row.config`). The `/narration` command needs `commandUi` and is skipped when absent.
 - Without the `session/event` stream, silent-step escalation and automatic language follow degrade to static behaviour; everything else still works.
 

@@ -51,6 +51,6 @@ assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-comman
 assert.ok(manifest.exports?.['./client'], 'exports["./client"] must be published')
 assert.ok(manifest.engines?.node, 'engines.node must be published')
 assert.ok(manifest.dsh?.engines?.dsh, 'dsh.engines.dsh must be published')
-assert.match(String(manifest.dsh.engines.dsh), /^>=0\.2\.1-rc\.0\s+<0\.3\.0$/, 'dsh.engines.dsh must pin the supported host line')
+assert.match(String(manifest.dsh.engines.dsh), /^>=0\.2\.1-rc\.0\s+<0\.3\.0 \|\| \^0\.3\.0-rc\.2$/, 'dsh.engines.dsh must pin the supported host lines')
 
 console.log(`pack smoke: ${files.length} files, ${report.unpackedSize} unpacked bytes, manifest ok`)

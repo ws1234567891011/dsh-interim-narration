@@ -18,7 +18,7 @@ labels: bug
 
 ## Environment
 
-- DSH version: <!-- e.g. 0.2.1-rc.2 -->
+- DSH version: <!-- e.g. 0.3.0-rc.2 -->
 - Plugin version: <!-- from package.json -->
 - OS: <!-- Windows 11 / macOS 15 / Ubuntu 24.04 -->
 - Install method: <!-- npm / link: / file: / in-app -->

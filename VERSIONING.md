@@ -15,7 +15,7 @@
 - 已发布的 `lib/index.js` / `lib/client.js` 导出、Cordis 行 id（`dsh-interim-narration`）、设置页位置与 `/narration` 命令保持兼容；
 - `Config` 里已有的字段名和取值语义不删除、不改变含义；新增字段一律带默认值；
 - 不要求用户改 profile 的 `cordis.patch.yml` 才能继续用；
-- 支持的宿主范围写在 `package.json` 的 `dsh.engines.dsh` 里（当前 `>=0.2.1-rc.0 <0.3.0`）；扩大或缩小范围都算需要声明的变更。
+- 支持的宿主范围写在 `package.json` 的 `dsh.engines.dsh` 里（当前 `>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2`）；扩大或缩小范围都算需要声明的变更。
 
 ## 每次发布必须做的四件事
 

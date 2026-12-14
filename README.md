@@ -137,7 +137,7 @@ DSH 本身有个行为：一轮回答进行中你插一句话，这一轮的过�
 
 ## 兼容性
 
-- DSH `0.2.x`（在 0.2.1-rc.2、0.2.1-rc.3 上验证过）；`package.json` 里有机器可读的 `dsh.engines.dsh`，插件管理器安装前会检查。
+- DSH `0.2.x`（在 0.2.1-rc.2、0.2.1-rc.3 上验证过）与 `0.3.x`（在 0.3.0-rc.2 上验证过）；`package.json` 里有机器可读的 `dsh.engines.dsh`，插件管理器安装前会检查。
 - 需要宿主的 `systemPrompt` 服务；配置页需要设置服务（`configForms` + `plugins.row.config`）；`/narration` 快捷命令需要 `commandUi`，没有就自动跳过。
 - 没有 `session/event` 事件时，静默加压和语言自动跟随会退化成静态行为，其余功能不受影响。
 
