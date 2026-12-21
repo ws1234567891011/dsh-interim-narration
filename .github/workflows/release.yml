@@ -15,28 +15,29 @@ permissions:
   id-token: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   release:
     name: Publish
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - name: Resolve tag
-        id: tag
+      - name: Validate tag before checkout
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo 'Expected a version tag such as v1.2.3 or v1.2.3-rc.1' >&2
+            exit 1
           fi
 
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ steps.tag.outputs.tag }}
+          ref: refs/tags/${{ env.TAG }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -49,15 +50,14 @@ jobs:
       # The entry test imports the real entry point, which resolves the host's
       # schemastery package.
       - name: Install dev dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
-      # Trusted Publishing needs a recent npm (OIDC token exchange).
+      # Keep pack output reproducible across retries.
       - name: Upgrade npm
-        run: npm install -g npm@latest
+        run: npm install -g npm@11.6.2
 
       - name: Version guard
         run: |
-          TAG="${{ steps.tag.outputs.tag }}"
           VERSION="${TAG#v}"
           PKG="$(node -p "require('./package.json').version")"
           echo "tag=$TAG package=$PKG"
@@ -67,10 +67,10 @@ jobs:
       # version, host range in package.json, and tag == version. See
       # VERSIONING.md; this step is what makes the rule binding.
       - name: Release declaration check
-        run: node test/release-check.mjs "${{ steps.tag.outputs.tag }}"
+        run: node test/release-check.mjs "$TAG"
 
       - name: Extract release notes
-        run: node test/release-notes.mjs "${{ steps.tag.outputs.tag }}"
+        run: node test/release-notes.mjs "$TAG"
 
       - name: Entry-point tests
         run: node test/entry-smoke.mjs
@@ -86,22 +86,51 @@ jobs:
 
       - name: Build stable tarball
         run: |
-          npm pack --silent
-          mv dsh-interim-narration-*.tgz dsh-interim-narration.tgz
+          npm pack --silent --ignore-scripts
+          mv "dsh-interim-narration-${TAG#v}.tgz" dsh-interim-narration.tgz
+
+      - name: Check exact npm version and tarball integrity
+        id: registry
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto'
+          import { appendFileSync, readFileSync } from 'node:fs'
+          const { name, version } = JSON.parse(readFileSync('package.json', 'utf8'))
+          if (name !== 'dsh-interim-narration') throw new Error('Unexpected package name')
+          const response = await fetch(`https://registry.npmjs.org/${name}/${version}`, {
+            signal: AbortSignal.timeout(30000), redirect: 'error',
+          })
+          if (response.status === 404) {
+            appendFileSync(process.env.GITHUB_OUTPUT, 'publish=true\n')
+          } else {
+            if (response.status !== 200) throw new Error(`npm registry HTTP ${response.status}`)
+            const remote = await response.json()
+            const bytes = readFileSync('dsh-interim-narration.tgz')
+            const integrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64')
+            if (remote.name !== name || remote.version !== version || remote.dist?.integrity !== integrity) {
+              throw new Error('Published package does not match this tag; refusing to update the Release')
+            }
+            console.log('Identical package already published; continuing with GitHub Release only')
+            appendFileSync(process.env.GITHUB_OUTPUT, 'publish=false\n')
+          }
+          NODE
 
       # TODO: migrate to npm Trusted Publishing (OIDC). npm only lets you create
       # the trusted-publisher connection after the account has 2FA configured,
       # so this keeps using a bypass-2FA token until that happens.
       - name: Publish to npm
-        run: npm publish --provenance --access public
+        id: publish
+        if: steps.registry.outputs.publish == 'true'
+        run: npm publish ./dsh-interim-narration.tgz --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Create GitHub Release
+        if: success() && (steps.registry.outputs.publish == 'false' || steps.publish.outcome == 'success')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          name: ${{ steps.tag.outputs.tag }}
+          tag_name: ${{ env.TAG }}
+          name: ${{ env.TAG }}
           files: dsh-interim-narration.tgz
           # The declaration comes from the CHANGELOG section, not GitHub's
           # auto-generated PR list (this project has no PRs to summarise).

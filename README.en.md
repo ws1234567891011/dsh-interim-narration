@@ -24,7 +24,7 @@ Those paragraphs are process commentary for you, not the model's raw chain-of-th
 
 ![Plugin settings page](docs/images/settings-page.png)
 
-The page has four blocks — Basics, Opening and reminder, Advanced, Display in the chat — plus a live prompt preview showing the exact text the host injects, its character count and an estimated token count.
+The page has five tabs: Basics, Prompt, Display, Interjections and Advanced. In Prompt, simulate 0–5 silent steps to see when the extra reminder appears. This does not save settings. Auto previews in Chinese; install-time overrides appear only if the host exposes them.
 
 What the narration looks like in the chat (illustrative, colours follow your theme):
 
@@ -69,7 +69,7 @@ The fields you'll actually touch:
 
 `order`, `text`, `extra` and `logFile` are install-time options — edit `cordis.patch.yml` in your profile for those.
 
-Just want to see it? The settings page has two buttons at the bottom:
+The Display tab offers two presets that apply immediately:
 
 - **Recommended: fold after the answer** sets standard + after-the-answer + final-answer-only, so the process folds itself when the reply ends and only the final answer stays in the transcript;
 - **Keep the process visible** sets detailed + keep-open-until-next-message + all replies, for when you want to watch it work.
@@ -84,23 +84,21 @@ The "Replies kept after collapse" setting is what DSH 0.2.2 added: *All replies*
 
 ## What it actually changes
 
-One thing: it registers two pieces of text in the system prompt — a full description of the working convention (when to speak, what to say, how) and a short reminder at the end.
+The plugin registers two prompt sections and reads session events to detect language and silent tool steps. Failed attempts, interrupted replies and duplicate step events do not add silent steps. The plugin never appends messages itself or forces a model to narrate.
 
-No tools, no session writes, no faked messages, no network calls, no runtime dependencies. Everything comes from the prompt, so the ceiling is "the model is more willing to narrate" — it can't force it.
+Narration needs no extra model call. Check npm queries the registry; the optional interjection patch modifies local installation files. Saving submits only edited fields, and concurrent changes require review. Resetting one field preserves other unsaved edits.
 
 ## Cache impact
 
-The plugin doesn't cache anything and doesn't touch host caches; it edits the system prompt, which does affect server-side prefix caching:
+The plugin reuses rendered prompts in memory for the current configuration. It does not control server caches.
 
-- The main contract is static while your settings don't change: paid once, then cached.
+- With unchanged settings and language, the main contract stays stable. Cache hits depend on the provider.
 - The end-of-prompt reminder is dynamic: a silent step adds a line. Since 0.7.0 that line stays identical for the rest of the turn, so the prefix changes once when it appears and once when it clears, not on every step.
-- `language: auto` is decided once per turn from the first user message, so it doesn't flip back and forth.
+- `language: auto` locks onto the first user message with a detectable language per turn. When assembly precedes message admission, the first request can use the previous language (Chinese if none).
 - The host's own runtime snapshot (all English, `source.kind = runtime-context`) is not "something you said"; since 1.2.1 it is skipped, so a short message like `ok` no longer flips the turn into English.
-- Changing settings invalidates the next turn's prefix once, which is expected.
+- In our DSH 0.3.0-rc.4 test the reminder update was appended to history without changing the original system message. Other adapters can rebuild the system prompt instead.
 
 To maximise cache hits: pin the language, turn `enforce` off when you don't need the safety net, and avoid editing settings in the middle of a conversation.
-
-We also measured the alternative of moving the dynamic reminder to the end of the request (the host's runtime context). It does keep the system prompt byte-identical, but every silent step adds a persisted ~230-token context message that keeps being billed on later requests; with a 50k-token history and cache hits at roughly a tenth of the price, it takes about two thousand more requests to break even. So we kept the current design.
 
 ## Fold after an interjection (local switch)
 
@@ -138,20 +136,20 @@ Since 1.0.0 this project follows semantic versioning: within 1.x no existing opt
 
 ## Compatibility
 
-- DSH `0.2.x` (verified on 0.2.1-rc.2 and 0.2.1-rc.3) and `0.3.x` (verified on 0.3.0-rc.2). `package.json` declares a machine-readable `dsh.engines.dsh`, which the plugin manager checks before install.
+- Supported DSH range: `>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2`. This version was tested end to end on 0.3.0-rc.4, with both parent and subagent requests.
 - Needs the host `systemPrompt` service. The settings page needs the settings services (`configForms` + `plugins.row.config`). The `/narration` command needs `commandUi` and is skipped when absent.
 - Without the `session/event` stream, silent-step escalation and automatic language follow degrade to static behaviour; everything else still works.
 
 ## Development
 
 ```bash
-npm install                 # only for the entry test (schemastery); no runtime dependencies
+npm ci                      # DSH supplies schemastery at runtime
 npm test                    # entry + host logic + client bundle + package manifest
 npm run test:e2e    # one real headless DSH run against a local mock model (~6s)
 npm run test:e2e:subagent  # parent calls subagent; the child must not narrate
 ```
 
-`test/e2e.mjs` and `test/e2e-subagent.mjs` find a local DSH install on their own and print `SKIPPED` when there isn't one, so CI and machines without DSH can still run them. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+Local end-to-end tests skip if no DSH launcher is available. CI installs a pinned DSH and sets `DSH_E2E_REQUIRED=1`, so missing the launcher fails the job. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
 
 Releases are cut by `.github/workflows/release.yml`: pushing a tag publishes to npm and creates the GitHub Release. It still uses the `NPM_TOKEN` repository secret; moving to npm Trusted Publishing requires 2FA to be enabled on the account first, and the workflow carries a TODO for that switch.
 

@@ -530,6 +530,12 @@ test('subagent sessions can be skipped without muting the main agent', () => {
   assert.equal(reminder.text(child), '')
   assert.match(section.text(main), /## 过程叙述/)
   assert.match(reminder.text(main), /## 过程叙述提醒/)
+  assert.equal(section.text({ session: child.agent.session }), '')
+  for (const origin of ['rewind', 'side']) {
+    const other = { session: { header: { origin, parentSession: 'main' } } }
+    assert.match(section.text(other), /## 过程叙述/)
+    assert.match(reminder.text(other), /## 过程叙述提醒/)
+  }
 
   const inherit = fakeCtx()
   apply(inherit.ctx, {})
@@ -746,6 +752,80 @@ test('system-reminder blocks are stripped before language detection', () => {
     }),
     '继续干活',
   )
+})
+
+test('failed attempts, interruptions and replay do not count as silent steps', () => {
+  const tracker = createNarrationTracker()
+  const event = (type, extra) => tracker.observe('retry', { type, data: { turn: 1, step: 1, ...extra } })
+  event('turn/start')
+  event('assistant/attempt', { stream: [] })
+  event('assistant/message', { interrupted: true, message: { content: [{ type: 'text', text: 'partial' }] } })
+  assert.equal(tracker.state('retry').attempts, 1)
+  assert.equal(tracker.state('retry').interruptions, 1)
+  assert.equal(tracker.state('retry').narratedSteps, 0)
+  const silent = { message: { content: [{ type: 'tool-call' }] } }
+  event('assistant/message', silent)
+  event('assistant/message', silent)
+  assert.equal(tracker.silentSteps('retry'), 1)
+  event('turn/start', { turn: 2 })
+  event('assistant/message', silent)
+  assert.equal(tracker.silentSteps('retry'), 0)
+  assert.equal(tracker.state('retry').attempts, 0)
+})
+
+test('pre-step preserves decisions and repairs missed turn starts only on entry', async () => {
+  const { ctx, listeners, sections } = fakeCtx()
+  apply(ctx, {})
+  const agent = { session: { id: 'repair' } }
+  const emit = (type, data) => listeners.get('session/event')(agent.session, { type, data })
+  emit('turn/start', { turn: 1 })
+  emit('user/message', { content: 'Please reply in English' })
+  const enter = { kind: 'enter', messages: [] }
+  const reject = { kind: 'reject' }
+  const check = async decision => assert.equal(await listeners.get('agent/pre-step')({ agent, turn: 2 }, async () => decision), decision)
+  await check(reject)
+  emit('user/message', { text: '切换中文' })
+  assert.match(sections[0].text({ agent }), /Interim narration/)
+  await check(enter)
+  emit('user/message', { text: '切换中文' })
+  await check(enter)
+  emit('user/message', { text: 'Please reply in English' })
+  assert.match(sections[0].text({ agent }), /过程叙述/)
+})
+
+test('cached sections isolate sessions and refresh after a live edit', () => {
+  const { ctx, listeners, sections } = fakeCtx()
+  let reminderOn = true
+  let contract = 'full'
+  apply(ctx, { reminder: ref(() => reminderOn), contract: ref(() => contract) })
+  const [main, reminder] = sections
+  const a = { session: { id: 'one' } }
+  const b = { session: { id: 'two' } }
+  const send = (context, type, data) => listeners.get('session/event')(context.session, { type, data })
+  send(a, 'user/message', { content: 'Please respond in English' })
+  send(b, 'user/message', { content: '继续处理' })
+  const full = main.text(a)
+  assert.match(full, /Interim narration/)
+  assert.match(main.text(b), /过程叙述/)
+  send(a, 'assistant/message', { step: 1, message: { content: [{ type: 'tool-call' }] } })
+  assert.match(reminder.text(a), /a recent turn/)
+  assert.doesNotMatch(reminder.text(b), /最近一轮出现过/)
+  assert.doesNotMatch(reminder.text({ session: { id: 'three' } }), /最近一轮出现过/)
+  assert.equal(main.text(a), full)
+  contract = 'compact'
+  assert.ok(main.text(a).length < full.length)
+  reminderOn = false
+  assert.equal(reminder.text(a), '')
+  reminderOn = true
+  assert.match(reminder.text(a), /a recent turn/)
+})
+
+test('all user payload shapes exclude host reminders', () => {
+  const text = '<system-reminder>English runtime snapshot</system-reminder>继续'
+  for (const payload of [text, { text }, { content: text }]) assert.equal(analyzeUserMessage(payload), '继续')
+  const tracker = createNarrationTracker()
+  tracker.observe('raw', { type: 'user/message', data: { source: { kind: 'runtime-context' }, content: 'English snapshot' } })
+  assert.equal(tracker.language('raw'), undefined)
 })
 
 test('tracker state stays bounded across many sessions', () => {

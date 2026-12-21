@@ -59,8 +59,26 @@ function sseChunk(object) {
 function systemTextOf(body) {
   const messages = body?.messages
   if (!Array.isArray(messages)) return ''
-  const system = messages.find((message) => message?.role === 'system')
-  return String(system?.content ?? '')
+  return messages.filter(message => message?.role === 'system').map(message => JSON.stringify(message.content)).join('\n')
+}
+
+// DSH can deliver a changed system section as an in-history reminder. Accept
+// only instructions, not tool results or assistant prose quoting the prompt.
+function instructionTexts(body) {
+  return body.messages.flatMap(({ role, content }) => {
+    const text = typeof content === 'string' ? content : JSON.stringify(content ?? '')
+    return role === 'system' || role === 'developer' || (role === 'user' && text.includes('<system-reminder>'))
+      ? [text] : []
+  })
+}
+
+// A title-generation request can lack the plugin sections too. Classify by the
+// request's own user task and tools, never by the property under test.
+const parentTask = 'Call the subagent tool once, then reply with exactly: DONE'
+const childTask = 'Reply with exactly: CHILD-OK'
+function isTask(body, task) {
+  return Boolean(body?.tools?.length && body.messages?.some(message =>
+    message.role === 'user' && JSON.stringify(message.content)?.includes(task)))
 }
 
 /** Start an OpenAI-compatible mock that lets the parent call the subagent tool. */
@@ -90,9 +108,9 @@ async function startMock() {
     requests.push({ path: url.pathname, body })
     const created = Math.floor(Date.now() / 1000)
     const base = { id: `chatcmpl-mock-${requests.length}`, object: 'chat.completion.chunk', created, model: body?.model ?? 'mock-model' }
-    const hasNarration = systemTextOf(body).includes('## 过程叙述')
-    if (hasNarration) parentRequests += 1
-    const wantsToolCall = hasNarration && parentRequests === 1
+    const parent = isTask(body, parentTask)
+    if (parent) parentRequests += 1
+    const wantsToolCall = parent && parentRequests === 1
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
     if (wantsToolCall) {
       res.write(
@@ -110,7 +128,7 @@ async function startMock() {
                     type: 'function',
                     function: {
                       name: 'subagent',
-                      arguments: JSON.stringify({ description: 'probe child', prompt: 'Reply with exactly: CHILD-OK' }),
+                      arguments: JSON.stringify({ description: 'probe child', prompt: childTask }),
                     },
                   },
                 ],
@@ -125,7 +143,7 @@ async function startMock() {
       res.end()
       return
     }
-    const content = hasNarration ? 'PARENT-OK' : 'CHILD-OK'
+    const content = parent ? 'PARENT-OK' : 'CHILD-OK'
     res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }] }))
     res.write(sseChunk({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }))
     res.write('data: [DONE]\n\n')
@@ -148,6 +166,7 @@ function assert(condition, message) {
 
 const cli = findCli()
 if (!cli) {
+  if (process.env.DSH_E2E_REQUIRED === '1') throw new Error('Required DSH launcher not found')
   console.log('e2e-subagent: SKIPPED - no DSH launcher found (set DSH_CLI to a dsh launcher to run this test)')
   process.exit(0)
 }
@@ -201,26 +220,45 @@ try {
   ].join('\n')
   fs.writeFileSync(overlay, `${yaml}\n`)
 
-  const task = await runCli(cli, ['--profile', profile, '--patch', overlay, 'Call the subagent tool once, then reply with exactly: DONE'], {
+  const task = await runCli(cli, ['--profile', profile, '--patch', overlay, parentTask], {
     cwd: tmp,
     env: { MOCK_API_KEY: 'mock-key', DSH_PERMISSION_MODE: 'danger-full-access' },
   })
   assert(task.status === 0, `headless task failed (exit ${task.status}): ${(task.stderr || task.stdout || '').slice(-800)}`)
   assert(String(task.stdout ?? '').includes('PARENT-OK'), `task output did not contain PARENT-OK: ${String(task.stdout ?? '').slice(-400)}`)
 
-  const childRequests = mock.requests.filter((entry) => !systemTextOf(entry.body).includes('## 过程叙述'))
-  const parentRequests = mock.requests.filter((entry) => systemTextOf(entry.body).includes('## 过程叙述'))
+  const childRequests = mock.requests.filter(({ body }) => isTask(body, childTask))
+  const parentRequests = mock.requests.filter(({ body }) => isTask(body, parentTask))
+  if (process.env.DSH_E2E_TRACE === '1') {
+    for (const { body } of mock.requests) {
+      const who = isTask(body, parentTask) ? 'parent' : isTask(body, childTask) ? 'child' : 'aux'
+      console.log(who, body.messages.map(m => {
+        const text = JSON.stringify(m.content ?? '')
+        return [m.role, text.length, text.includes('## 过程叙述提醒') ? 'reminder' : '',
+          text.includes('最近一轮出现过') ? 'escalation' : '', m.tool_calls?.length ?? ''].filter(Boolean).join(':')
+      }).join(' '))
+    }
+    console.log('escalated assemblies:', fs.readFileSync(logFile, 'utf8').split('\n').filter(l => l.includes('reminder-escalated')).length)
+  }
   assert(childRequests.length >= 1, 'the mock never received a child (subagent) chat request')
   assert(parentRequests.length >= 2, 'the parent request never continued after the tool call')
   for (const entry of childRequests) {
-    const text = systemTextOf(entry.body)
+    const text = instructionTexts(entry.body).join('\n')
     assert(!text.includes('## 过程叙述'), 'subagent request still carries the narration contract')
-    assert(!text.includes('## 过程叙述提醒'), 'subagent request still carries the reminder section')
+    assert(!text.includes('最近一轮出现过'), 'subagent request still carries the escalation')
   }
   assert(
-    parentRequests.every((entry) => systemTextOf(entry.body).includes('## 过程叙述提醒')),
+    parentRequests.every(({ body }) => systemTextOf(body).includes('## 过程叙述（') && systemTextOf(body).includes('## 过程叙述提醒')),
     'parent requests must keep both narration sections',
   )
+
+  const hasEscalation = ({ body }) => instructionTexts(body).some(text =>
+    text.includes('## 过程叙述提醒') && text.includes('最近一轮出现过'))
+  assert(!hasEscalation(parentRequests[0]), 'no initial escalation')
+  assert(parentRequests[1].body.messages.some(message => message.role === 'tool' && message.tool_call_id === 'call_probe_1'),
+    'the second parent request must follow the probe tool result')
+  assert(hasEscalation(parentRequests[1]),
+    'a committed silent parent tool step must escalate the next reminder')
 
   assert(fs.existsSync(logFile), 'debug log was not written')
   const logText = fs.readFileSync(logFile, 'utf8')

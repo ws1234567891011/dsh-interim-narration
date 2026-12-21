@@ -29,9 +29,18 @@ for (const required of [
   'lib/index.js',
   'lib/core.js',
   'lib/client.js',
+  'lib/fold-patch.js',
+  'lib/fold-patch-cli.mjs',
   'cordis.patch.yml',
   'README.md',
+  'README.en.md',
   'CHANGELOG.md',
+  'VERSIONING.md',
+  'SECURITY.md',
+  'screenshots.json',
+  ...JSON.parse(readFileSync(path.join(root, 'screenshots.json'), 'utf8')),
+  'docs/images/narration-flow.svg',
+  'docs/images/plugin-row.png',
   'LICENSE',
 ]) {
   assert.ok(files.includes(required), `tarball must contain ${required}`)

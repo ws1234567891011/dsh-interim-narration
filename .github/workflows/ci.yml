@@ -28,7 +28,10 @@ jobs:
       # The entry test imports lib/index.js, which resolves schemastery; the
       # other suites deliberately run dependency-free.
       - name: Install dev dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
+
+      - name: Release declaration check
+        run: node test/release-check.mjs
 
       - name: Entry-point tests
         run: node test/entry-smoke.mjs
@@ -42,7 +45,26 @@ jobs:
       - name: Package manifest tests
         run: node test/pack-smoke.mjs
 
-      # Runs a real headless DSH against an in-process mock LLM when a DSH
-      # launcher is available and prints SKIPPED on GitHub-hosted runners.
-      - name: End-to-end narration test
-        run: node test/e2e.mjs
+  integration:
+    name: DSH 0.3.0-rc.4 / headless
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      DSH_E2E_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Install pinned DSH outside the plugin checkout
+        run: |
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/dsh-cli" @deepseek-ai/dsh@0.3.0-rc.4
+          cli="$RUNNER_TEMP/dsh-cli/node_modules/.bin/dsh"
+          "$cli" --version
+          echo "DSH_CLI=$cli" >> "$GITHUB_ENV"
+      - name: Verify parent and subagent requests against a loopback mock
+        run: |
+          node test/e2e.mjs
+          node test/e2e-subagent.mjs

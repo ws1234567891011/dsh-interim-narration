@@ -213,6 +213,10 @@ assert.ok(
   'patch block must offer enable and revert actions',
 )
 assert.ok(tree.includes('interjectionNote'), 'patch block must explain the local-only caveat')
+for (const label of ['interjectionEnable', 'interjectionDisable']) {
+  const button = findNodes(container, (node) => node.type === 'button' && String(node.children?.[0]).endsWith(label))[0]
+  assert.equal(button.props.disabled, true, 'patch actions must wait for a known state')
+}
 assert.ok(tree.includes('presetCollapse') && tree.includes('presetExpand'), 'display block must offer both presets')
 assert.ok(tree.includes('enforce'), 'page must expose the enforcement toggle')
 const tabButtons = findNodes(
@@ -229,6 +233,10 @@ assert.ok(
 assert.ok(tree.includes('contract'), 'page must expose the prompt contract preset')
 assert.ok(tree.includes('previewTitle'), 'page must render the prompt preview block')
 assert.ok(tree.includes('previewMeta'), 'preview must show a size estimate')
+assert.ok(tree.includes('previewSteps'), 'preview must allow simulating silent tool steps')
+assert.ok(tree.includes('previewIdle'), 'show whether the simulated reminder would trigger')
+assert.equal(findNodes(container, node => node.props?.['aria-pressed'] === true).length, 1)
+assert.ok(findNodes(container, node => ['input', 'select'].includes(node.type)).every(node => node.props['aria-label']))
 assert.ok(
   findNodes(container, (node) => node.type === 'pre').length === 1,
   'preview must render one preformatted prompt body',
@@ -249,6 +257,10 @@ const matrix = [
   { contract: 'compact', language: 'en' },
   { language: 'en', announcePlan: false },
   { enabled: false },
+  { enabled: false, text: 'hidden', extra: 'also hidden' },
+  { enforce: false },
+  { escalateAfter: 3 },
+  { language: 'zh', escalateAfter: 5 },
   { reminder: false },
   { reportBlockers: false, ackSteering: false },
   // Install-time overrides: the page cannot edit these, but the preview must
@@ -258,9 +270,11 @@ const matrix = [
   { extra: '整理成三条，不要用表格。' },
 ]
 for (const raw of matrix) {
-  const local = moduleExports.__preview(raw)
-  const host = hostBuildPreview(hostResolveConfig(raw))
-  assert.deepEqual(local, host, `preview drifted from the host for ${JSON.stringify(raw)}`)
+  for (const options of [{}, { silentSteps: 1 }, { silentSteps: 2 }, { silentSteps: 3 }, { language: 'en', silentSteps: 5 }]) {
+    const local = moduleExports.__preview(raw, options)
+    const host = hostBuildPreview(hostResolveConfig(raw), options)
+    assert.deepEqual(local, host, `preview drifted from the host for ${JSON.stringify({ raw, options })}`)
+  }
 }
 
 // Changing a display select writes the Chat namespace through the settings
@@ -347,8 +361,6 @@ const saveButton = findNodes(
 assert.ok(saveButton, 'save button must exist')
 
 // --- version row (1.0.2+): installed version and an on-demand npm check -----
-const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-assert.equal(moduleExports.__version, pkg.version, 'the client bundle must carry the package version')
 assert.ok(tree.includes('versionCurrent'), 'page must show the installed version')
 assert.ok(tree.includes('versionHint'), 'page must explain that the profile copy can drift')
 const versionButton = findNodes(
@@ -398,12 +410,52 @@ assert.ok(
   '/narration display preset must write ui-chat',
 )
 
+// Reject false results on both controller APIs without repeating failed writes.
+const originalMutate = scope.mutate
+const originalChatMutate = chatScope.mutate
+let attempts = 0
+const reject = async () => { attempts++; return false }
+scope.mutate = chatScope.mutate = reject
+await assert.rejects(command.ui.onSelect({ id: 'style:verbose' }), /interimNarration\.writeRejected/)
+scope.set = reject
+await assert.rejects(command.ui.onSelect({ id: 'toggle-enable' }), /interimNarration\.writeRejected/)
+await assert.rejects(command.ui.onSelect({ id: 'display-visible' }), /interimNarration\.writeRejected/)
+await collapseButton.props.onClick()
+assert.equal(attempts, 4, 'each rejected action must attempt the write once')
+snapshot.status = chatSnapshot.status = 'loading'
+await assert.rejects(command.ui.onSelect({ id: 'toggle-enable' }), /writeRejected/)
+await assert.rejects(command.ui.onSelect({ id: 'display-default' }), /commandDisplayUnavailable/)
+await expandButton.props.onClick()
+assert.equal(attempts, 4, 'loading snapshots must not be written')
+snapshot.status = chatSnapshot.status = 'ready'
+delete scope.set
+scope.mutate = originalMutate
+chatScope.mutate = originalChatMutate
+
 // --- reset controls --------------------------------------------------------
+const { editDraft, reconcileDraft, draftOps } = moduleExports.__draft
+const nextSnapshot = { ...snapshot, revision: 4, value: { ...snapshot.value, language: 'en' } }
+const firstEdit = editDraft(null, snapshot, 'style', 'verbose')
+const secondEdit = editDraft(firstEdit, nextSnapshot, 'debug', true)
+assert.equal(secondEdit.revision, 3, 'external changes must not silently advance a draft revision')
+assert.deepEqual(draftOps(secondEdit), [
+  { op: 'set', path: ['style'], value: 'verbose' },
+  { op: 'set', path: ['debug'], value: true },
+], 'an untouched language setting must never be overwritten')
+const reviewed = reconcileDraft(secondEdit, nextSnapshot)
+assert.equal(reviewed.revision, 4)
+assert.deepEqual(reviewed.fields, { style: 'verbose', debug: true })
+const afterReset = reconcileDraft(reviewed, { ...nextSnapshot, revision: 5 }, ['debug'])
+assert.deepEqual(afterReset, { revision: 5, fields: { style: 'verbose' } }, 'reset keeps unrelated edits')
+assert.equal(reconcileDraft(afterReset, nextSnapshot, ['style']), null)
+assert.equal(editDraft(firstEdit, snapshot, 'style', 'standard'), null, 'reverting a change removes the draft')
+assert.deepEqual(draftOps(editDraft(null, snapshot, 'maxSentences', undefined)), [{ op: 'unset', path: ['maxSentences'] }])
 const resetButtons = findNodes(
   container,
   (node) => node.type === 'button' && String(node.props?.title ?? '').endsWith('resetField'),
 )
 assert.ok(resetButtons.length >= 14, 'every editable field must offer a reset button')
+assert.equal(new Set(resetButtons.map(node => node.props['aria-label'])).size, 14)
 await resetButtons[0].props.onClick()
 assert.ok(
   calls.some(([k, ops]) => k === 'mutate' && JSON.stringify(ops) === JSON.stringify([
@@ -448,11 +500,11 @@ assert.ok(
 await pageResetButtons[2].props.onClick()
 assert.ok(
   calls.some(([k, ops]) => k === 'chat-mutate' && JSON.stringify(ops) === JSON.stringify([
-    { op: 'set', path: ['transcriptView'], value: 'detailed' },
-    { op: 'set', path: ['collapseTiming'], value: 'completion' },
-    { op: 'set', path: ['foldedReplies'], value: 'all' },
+    { op: 'unset', path: ['transcriptView'] },
+    { op: 'unset', path: ['collapseTiming'] },
+    { op: 'unset', path: ['foldedReplies'] },
   ])),
-  'display page reset must restore the browser defaults (detailed, not the desktop shell preset)',
+  'display reset must restore inheritance without assuming desktop and browser defaults are the same',
 )
 
 // --- v1.2.1: the number input is clamped, not just decorated ---------------
@@ -471,4 +523,6 @@ assert.ok(
 assert.equal(moduleExports.__boundedNumber('-4', 0, 10), 0, 'and to the minimum')
 assert.equal(moduleExports.__boundedNumber('', 0, 10), undefined, 'an empty entry clears the field')
 
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+assert.equal(moduleExports.__version, pkg.version, 'the client bundle must carry the package version')
 console.log('client smoke: all assertions passed')

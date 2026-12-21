@@ -4,6 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
+| 1.3.x | ✅ |
 | 1.2.x | ✅ |
 | 1.1.x | ✅ |
 | < 1.1 | ⚠️ upgrade recommended |
@@ -17,7 +18,7 @@ form. You can expect an initial reply within a few days.
 ## What this plugin can and cannot do
 
 - It registers **prompt sections** and, on the client, settings pages, a sidebar panel and a
-  `/narration` command. It does not register tools and does not execute commands.
+  `/narration` command. It does not register model tools. The optional fold patch can run a local helper.
 - It **reads the user messages of the session it is attached to** to choose the prompt language
   (`language: auto`) and to count silent tool steps. Host-injected `runtime-context` messages are
   ignored so far as the language decision is concerned. Nothing it reads is stored on disk.
@@ -31,4 +32,4 @@ form. You can expect an initial reply within a few days.
 - One install-time option (`foldPatchAsar`) edits the running DSH `app.asar` to hide an already
   folded reply when the user speaks again; it runs only when the user enables it from the page.
 - Network: the version-check button fetches the package's `latest` dist-tag from the npm registry.
-  There are no runtime dependencies; the build-time `schemastery` entry is a dev dependency.
+  The host supplies `@deepseek-ai/schemastery` at runtime; tests install it locally.

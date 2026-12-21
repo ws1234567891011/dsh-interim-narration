@@ -10,8 +10,9 @@
 ```bash
 git clone https://github.com/ws1234567891011/dsh-interim-narration.git
 cd dsh-interim-narration
-node test/entry-smoke.mjs  # 入口 lib/index.js + Config schema（需要 npm install）
-node test/smoke.mjs        # 宿主逻辑：48 个用例
+npm ci
+node test/entry-smoke.mjs  # 入口 lib/index.js + Config schema
+node test/smoke.mjs        # 宿主逻辑及事件回归
 node test/client-smoke.mjs # 客户端 bundle：注册与渲染断言
 # 或
 npm test
@@ -41,5 +42,5 @@ test/         host / client 测试，以及 mock LLM 端到端脚本
 ## Pull Request
 
 - 先开 issue 描述动机（除非是明显的 typo/文档修正）；
-- CI 会在 Node 20/22/24 上跑入口、宿主、客户端、打包四套测试，全部通过后再请求 review；
+- CI 会在 Node 20/22/24 上跑入口、宿主、客户端、打包四套测试，并在固定版本 DSH 上运行两套端到端测试，全部通过后再请求 review；
 - 请在 PR 描述里附上验证方式（本地测试输出、或在 DSH 里观察到的效果）。

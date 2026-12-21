@@ -127,6 +127,7 @@ function assert(condition, message) {
 
 const cli = findCli()
 if (!cli) {
+  if (process.env.DSH_E2E_REQUIRED === '1') throw new Error('Required DSH launcher not found')
   console.log('e2e: SKIPPED - no DSH launcher found (set DSH_CLI to a dsh launcher to run this test)')
   process.exit(0)
 }
@@ -186,10 +187,7 @@ try {
   assert(task.status === 0, `headless task failed (exit ${task.status}): ${(task.stderr || task.stdout || '').slice(-800)}`)
   assert(String(task.stdout ?? '').includes('MOCK-OK'), `task output did not contain MOCK-OK: ${String(task.stdout ?? '').slice(-400)}`)
 
-  const systemRequest = mock.requests.find((entry) => {
-    const messages = entry.body?.messages
-    return Array.isArray(messages) && messages[0]?.role === 'system'
-  })
+  const systemRequest = mock.requests.find(({ body }) => body?.messages?.[0]?.role === 'system' && body.tools?.length)
   assert(systemRequest, 'mock LLM never received a chat request with a system message')
   const systemText = String(systemRequest.body.messages[0].content ?? '')
   assert(systemText.includes('## 过程叙述'), 'system prompt is missing the narration contract')
