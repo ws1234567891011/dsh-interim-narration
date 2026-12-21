@@ -251,6 +251,11 @@ const matrix = [
   { enabled: false },
   { reminder: false },
   { reportBlockers: false, ackSteering: false },
+  // Install-time overrides: the page cannot edit these, but the preview must
+  // still show the body the model actually receives.
+  { text: 'Only this line.' },
+  { text: 'Only this line.', extra: 'And this tail.' },
+  { extra: '整理成三条，不要用表格。' },
 ]
 for (const raw of matrix) {
   const local = moduleExports.__preview(raw)
@@ -443,11 +448,27 @@ assert.ok(
 await pageResetButtons[2].props.onClick()
 assert.ok(
   calls.some(([k, ops]) => k === 'chat-mutate' && JSON.stringify(ops) === JSON.stringify([
-    { op: 'set', path: ['transcriptView'], value: 'standard' },
+    { op: 'set', path: ['transcriptView'], value: 'detailed' },
     { op: 'set', path: ['collapseTiming'], value: 'completion' },
     { op: 'set', path: ['foldedReplies'], value: 'all' },
   ])),
-  'display page reset must restore the ui-chat defaults',
+  'display page reset must restore the browser defaults (detailed, not the desktop shell preset)',
 )
+
+// --- v1.2.1: the number input is clamped, not just decorated ---------------
+// `min`/`max` are only HTML attributes; the host accepts any number the patch
+// carries, so an out-of-range value typed by hand would be saved verbatim.
+const numberInputs = findNodes(container, (node) => node.type === 'input' && node.props?.type === 'number')
+assert.ok(numberInputs.length >= 2, 'expected the numeric fields to render')
+const sentenceInput = numberInputs.find((node) => node.props.min === 0 && node.props.max === 10)
+assert.ok(sentenceInput, 'the sentence cap must declare its bounds')
+sentenceInput.props.onChange({ currentTarget: { value: '99' } })
+assert.ok(
+  Number.isInteger(moduleExports.__boundedNumber('99', 0, 10)) &&
+    moduleExports.__boundedNumber('99', 0, 10) === 10,
+  'an out-of-range number must be clamped to the declared maximum',
+)
+assert.equal(moduleExports.__boundedNumber('-4', 0, 10), 0, 'and to the minimum')
+assert.equal(moduleExports.__boundedNumber('', 0, 10), undefined, 'an empty entry clears the field')
 
 console.log('client smoke: all assertions passed')

@@ -25,6 +25,14 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
+      # The entry test imports lib/index.js, which resolves schemastery; the
+      # other suites deliberately run dependency-free.
+      - name: Install dev dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Entry-point tests
+        run: node test/entry-smoke.mjs
+
       - name: Host plugin tests
         run: node test/smoke.mjs
 

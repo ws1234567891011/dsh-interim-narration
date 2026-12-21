@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.1
+
+修四个会真正影响使用的缺陷，并把入口测试补进 CI。
+
+- **`language: auto` 不再被宿主的运行时快照劫持**：宿主把会话快照写成一条全英文的 `user/message`（`source.kind = runtime-context`，包在 `<system-reminder>` 里）。此前插件把它当成用户自己说的话，用户在短消息（`ok`、`go`、纯数字）之后会突然整轮切成英文。现在按 `source.kind` 跳过这条消息，并在判定语言前剥掉 `<system-reminder>` 块。
+- **`logFile` 缺省不再让挂载崩掉**：`resolveConfig` 对 `logFile` 补空字符串兜底；此前凡是没走 schema 默认值的配置（测试、手写 patch、缺字段）都会在 `apply()` 里抛 `Cannot read properties of undefined`。
+- **设置页不再假报「已保存」**：宿主的 `configForms` 控制器用返回值 `false` 表示写入被拒（不是抛异常）。插件四处写入点改为检查返回值，被拒时显示「宿主拒绝了这次修改」。
+- **数字输入真正夹在上下限内**：`min`/`max` 此前只是 HTML 属性，手填 99 会原样写入 patch；现在按声明范围夹取，空值回落默认。
+- **升压文案与实现对齐**：升压行整轮粘住并跨轮保留，原文案说「本轮出现过」会让本轮第一个请求就带上还没发生的指控，改为「最近一轮」/「a recent turn」。
+- **`minToolCalls` 两处边界统一**：schema 上限是 10，手写校验允许到 100，现在都是 10。
+- **「恢复默认显示」不再降级**：默认值改为浏览器默认的 `detailed`（此前写 `standard`，即桌面端启动预设）。
+- **提示词预览包含 `text` / `extra` 覆盖**：安装期覆盖现在也体现在预览里，与宿主实际注入逐字节一致。
+- **配置页可用性**：`loading` 状态禁用编辑（避免拿空 revision 保存）；每个控件补 `aria-label`；`/narration` 当前档位只靠 `active` 标记，不再手拼 ✓ 造成双勾。
+- **`lib/index.js` 首次进入测试**：新增 `test/entry-smoke.mjs`（装入 schema、校验 volatile 引用、schema 与手写校验边界一致）；`schemastery` 改为 devDependency，CI 与 release 在测试前 `npm install`。
+- **文档漂移**：`SECURITY.md` 版本表与能力边界（读用户消息、显示命名空间、asar 补丁、npm 查询）按现状重写；`CONTRIBUTING.md` 用例数 24 → 48 并加入入口测试。
+- 版本 1.2.1；从 1.2.0 升级不需要改配置。测试：入口、宿主 48、客户端、打包四套，另加一次真机 e2e。
+
 ## 1.2.0
 
 - **适配 DSH 0.3.0**：`dsh.engines.dsh` 扩展为 `>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2`，同时支持 0.2.x 与 0.3.x（已在 0.3.0-rc.2 上验证）。

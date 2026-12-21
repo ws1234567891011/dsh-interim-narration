@@ -24,6 +24,8 @@ import {
   createNarrationTracker,
   detectLanguage,
   resolveLanguage,
+  stripSystemReminders,
+  isRuntimeContextMessage,
   DEFAULT_ENFORCE,
   DEFAULT_ESCALATE_AFTER,
   DEFAULT_CONTRACT,
@@ -364,7 +366,7 @@ test('a silent tool step escalates the next reminder', () => {
   const session = { id: 's1' }
 
   // Nothing silent yet: base reminder.
-  assert.doesNotMatch(reminder.text({ agent: { session } }), /注意：本轮出现过/)
+  assert.doesNotMatch(reminder.text({ agent: { session } }), /注意：最近一轮出现过/)
 
   onSessionEvent(session, { type: 'turn/start', data: { turn: 1 } })
   onSessionEvent(session, {
@@ -372,7 +374,7 @@ test('a silent tool step escalates the next reminder', () => {
     data: { step: 1, message: { content: [{ type: 'tool-call', id: 'a' }] } },
   })
   // The next model request sees the latched escalation line.
-  assert.match(reminder.text({ agent: { session } }), /注意：本轮出现过/)
+  assert.match(reminder.text({ agent: { session } }), /注意：最近一轮出现过/)
 
   // Further silent steps must not rewrite the reminder, so the prompt cache
   // stays reusable while the streak continues.
@@ -401,7 +403,7 @@ test('a silent tool step escalates the next reminder', () => {
     data: { step: 4, message: { content: [{ type: 'tool-call', id: 'd' }] } },
   })
   onSessionEvent(session, { type: 'turn/start', data: { turn: 2 } })
-  assert.doesNotMatch(reminder.text({ agent: { session } }), /注意：本轮出现过/)
+  assert.doesNotMatch(reminder.text({ agent: { session } }), /注意：最近一轮出现过/)
 })
 
 test('enforce: false and escalateAfter keep the reminder static', () => {
@@ -414,7 +416,7 @@ test('enforce: false and escalateAfter keep the reminder static', () => {
     type: 'assistant/message',
     data: { step: 1, message: { content: [{ type: 'tool-call', id: 'a' }] } },
   })
-  assert.doesNotMatch(reminder.text({ agent: { session } }), /注意：本轮出现过/)
+  assert.doesNotMatch(reminder.text({ agent: { session } }), /注意：最近一轮出现过/)
 
   const second = fakeCtx()
   apply(second.ctx, { escalateAfter: 2 })
@@ -424,12 +426,12 @@ test('enforce: false and escalateAfter keep the reminder static', () => {
     type: 'assistant/message',
     data: { step: 1, message: { content: [{ type: 'tool-call', id: 'a' }] } },
   })
-  assert.doesNotMatch(harder.text({ agent: { session } }), /注意：本轮出现过/, 'threshold 2 tolerates one silent step')
+  assert.doesNotMatch(harder.text({ agent: { session } }), /注意：最近一轮出现过/, 'threshold 2 tolerates one silent step')
   emit2(session, {
     type: 'assistant/message',
     data: { step: 2, message: { content: [{ type: 'tool-call', id: 'b' }] } },
   })
-  assert.match(harder.text({ agent: { session } }), /注意：本轮出现过/)
+  assert.match(harder.text({ agent: { session } }), /注意：最近一轮出现过/)
 })
 
 test('the escalation line follows the reminder language and stays identical', () => {
@@ -439,7 +441,7 @@ test('the escalation line follows the reminder language and stays identical', ()
   const twice = buildReminderText(en, { silentSteps: 2 })
   assert.match(once, /called a tool without any narration/)
   assert.equal(once, twice, 'the escalation must not change while the streak continues')
-  assert.match(buildReminderText(resolveConfig({}), { silentSteps: 1 }), /注意：本轮出现过/)
+  assert.match(buildReminderText(resolveConfig({}), { silentSteps: 1 }), /注意：最近一轮出现过/)
 })
 
 test('a reminder text function with no session argument stays static', () => {
@@ -498,7 +500,7 @@ test('resolveConfig fills defaults', () => {
     text: undefined,
     extra: undefined,
     debug: false,
-    logFile: undefined,
+    logFile: '',
     foldPatchAsar: undefined,
   })
 })
@@ -681,6 +683,69 @@ test('the tracker remembers the user language across turns', () => {
   })
   assert.equal(tracker.language(session), 'zh')
   assert.equal(tracker.language({ id: 'unknown' }), undefined)
+})
+
+test('a host runtime-context snapshot does not decide the language', () => {
+  // The host appends its session snapshot as an English `user/message` with
+  // `source.kind === 'runtime-context'`, wrapped in <system-reminder>. Treating
+  // it as the user's own words flipped the whole prompt to English after a short
+  // message such as "ok".
+  const snapshot = {
+    type: 'user/message',
+    data: {
+      message: {
+        role: 'user',
+        source: { kind: 'runtime-context' },
+        content: [{ type: 'text', text: '<system-reminder>\nThe following information describes your current session: working directory C:\\tmp\n</system-reminder>' }],
+      },
+    },
+  }
+  const { ctx, sections, listeners } = fakeCtx()
+  apply(ctx, { language: 'auto' })
+  const section = sections.find((candidate) => candidate.name === SECTION_NAME)
+  const session = { id: 'rt-1' }
+  const emit = listeners.get('session/event')
+
+  // A short message in no detectable language leaves the fallback in place.
+  emit(session, {
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text: 'ok' }] } },
+  })
+  emit(session, snapshot)
+  assert.match(section.text({ agent: { session } }), /## 过程叙述/, 'the English snapshot must not flip the language')
+
+  // The same snapshot arriving as a bare string message is filtered by kind.
+  const tracker = createNarrationTracker()
+  tracker.observe(session, snapshot)
+  assert.equal(tracker.language(session), undefined)
+
+  // A real Chinese message still retargets the language.
+  emit(session, {
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text: '现在请用中文继续说' }] } },
+  })
+  assert.match(section.text({ agent: { session } }), /## 过程叙述/)
+})
+
+test('system-reminder blocks are stripped before language detection', () => {
+  assert.equal(stripSystemReminders('<system-reminder>all english words here</system-reminder>'), '')
+  assert.equal(
+    stripSystemReminders('<system-reminder>x</system-reminder>请继续'),
+    '请继续',
+    'the block is removed and the rest kept',
+  )
+  assert.equal(stripSystemReminders(undefined), '')
+  assert.equal(stripSystemReminders('<system-reminder>a</system-reminder><SYSTEM-REMINDER>b</SYSTEM-REMINDER>'), '', 'case-insensitive')
+  assert.equal(isRuntimeContextMessage({ source: { kind: 'runtime-context' } }), true)
+  assert.equal(isRuntimeContextMessage({ source: { kind: 'user' } }), false)
+  assert.equal(isRuntimeContextMessage(undefined), false)
+  assert.equal(
+    analyzeUserMessage({
+      role: 'user',
+      content: [{ type: 'text', text: '<system-reminder>the following information is all in English</system-reminder>继续干活' }],
+    }),
+    '继续干活',
+  )
 })
 
 test('tracker state stays bounded across many sessions', () => {

@@ -95,6 +95,7 @@ dsh plugin --profile desktop add link:C:/path/to/dsh-interim-narration
 - 主契约在设置不变时是静态的，第一次付费、之后命中缓存。
 - 结尾提醒是动态的：某一步静默后会多出一句。0.7.0 起这句在整轮内保持不变，只在触发和恢复时各变一次，不会每步都让缓存失效。
 - `language: auto` 只在每轮的第一条消息上判断一次，轮内不会来回翻。
+- 宿主自己写进来的运行时快照（全英文，`source.kind = runtime-context`）不算「你说的话」，1.2.1 起会跳过它，短消息（`ok`、`go`）之后不会再被它带偏。
 - 改设置会让下一轮的前缀失效一次，这很正常。
 
 想尽量多命中缓存：把语言固定成中文或英文，不需要兜底时关掉 `enforce`，尽量别在对话中途改配置。
@@ -144,7 +145,8 @@ DSH 本身有个行为：一轮回答进行中你插一句话，这一轮的过�
 ## 开发
 
 ```bash
-npm test            # 宿主逻辑 + 客户端 bundle + 打包清单
+npm install                 # 只为入口测试装 schemastery（运行时零依赖）
+npm test                    # 入口 + 宿主逻辑 + 客户端 bundle + 打包清单
 npm run test:e2e    # 真跑一次 headless DSH + 本地 mock 模型，约 6 秒
 npm run test:e2e:subagent  # 主代理调用 subagent，验证子代理不再叙述
 ```

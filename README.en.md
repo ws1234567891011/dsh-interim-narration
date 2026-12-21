@@ -95,6 +95,7 @@ The plugin doesn't cache anything and doesn't touch host caches; it edits the sy
 - The main contract is static while your settings don't change: paid once, then cached.
 - The end-of-prompt reminder is dynamic: a silent step adds a line. Since 0.7.0 that line stays identical for the rest of the turn, so the prefix changes once when it appears and once when it clears, not on every step.
 - `language: auto` is decided once per turn from the first user message, so it doesn't flip back and forth.
+- The host's own runtime snapshot (all English, `source.kind = runtime-context`) is not "something you said"; since 1.2.1 it is skipped, so a short message like `ok` no longer flips the turn into English.
 - Changing settings invalidates the next turn's prefix once, which is expected.
 
 To maximise cache hits: pin the language, turn `enforce` off when you don't need the safety net, and avoid editing settings in the middle of a conversation.
@@ -144,7 +145,8 @@ Since 1.0.0 this project follows semantic versioning: within 1.x no existing opt
 ## Development
 
 ```bash
-npm test            # host logic + client bundle + package manifest
+npm install                 # only for the entry test (schemastery); no runtime dependencies
+npm test                    # entry + host logic + client bundle + package manifest
 npm run test:e2e    # one real headless DSH run against a local mock model (~6s)
 npm run test:e2e:subagent  # parent calls subagent; the child must not narrate
 ```
