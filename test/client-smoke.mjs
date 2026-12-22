@@ -256,6 +256,10 @@ const matrix = [
   { contract: 'compact' },
   { contract: 'compact', language: 'en' },
   { language: 'en', announcePlan: false },
+  { contract: 'compact', maxSentences: 1, announcePlan: false, minToolCalls: 2 },
+  { contract: 'compact', maxSentences: 1, announcePlan: true, minToolCalls: 0 },
+  { language: 'en', maxSentences: 1, minToolCalls: 0, announcePlan: false },
+  { language: 'zh', maxSentences: 10, minToolCalls: 10, announcePlan: false },
   { enabled: false },
   { enabled: false, text: 'hidden', extra: 'also hidden' },
   { enforce: false },
@@ -270,7 +274,8 @@ const matrix = [
   { extra: '整理成三条，不要用表格。' },
 ]
 for (const raw of matrix) {
-  for (const options of [{}, { silentSteps: 1 }, { silentSteps: 2 }, { silentSteps: 3 }, { language: 'en', silentSteps: 5 }]) {
+  for (const options of [{}, { silentSteps: 1 }, { silentSteps: 2 }, { silentSteps: 3 }, { language: 'en', silentSteps: 5 },
+    { silentSteps: 1, missedOpening: false, toolCalls: 2 }, { silentSteps: 1, missedOpening: false, toolCalls: 4 }]) {
     const local = moduleExports.__preview(raw, options)
     const host = hostBuildPreview(hostResolveConfig(raw), options)
     assert.deepEqual(local, host, `preview drifted from the host for ${JSON.stringify({ raw, options })}`)
@@ -522,6 +527,78 @@ assert.ok(
 )
 assert.equal(moduleExports.__boundedNumber('-4', 0, 10), 0, 'and to the minimum')
 assert.equal(moduleExports.__boundedNumber('', 0, 10), undefined, 'an empty entry clears the field')
+
+// The installed host, the browser bundle and npm can all be at different versions.
+const version = (installed, latest, browser = installed) =>
+  moduleExports.__versionInfo({ ok: true, version: installed, latest }, browser).kind
+for (const [installed, latest, expected] of [
+  ['1.9.9', '1.10.0', 'versionUpdate'], ['1.3.1', '1.3.0', 'versionAhead'],
+  ['1.3.1', '1.3.1', 'versionLatest'], ['1.3.1+a', '1.3.1+b', 'versionLatest'],
+  ['1.3.1-rc.10', '1.3.1-rc.2', 'versionAhead'], ['1.3.1-rc.2', '1.3.1', 'versionUpdate'],
+  ['1.3.1', '1.3.1-rc.2', 'versionAhead'], ['1.3.1', '1.3.1-rc.02', 'versionInvalid'],
+  ['1.3.1', null, 'versionInvalid'], ['1.3.1', 'banana', 'versionInvalid'],
+]) assert.equal(version(installed, latest), expected)
+assert.equal(version('1.2.1', '1.3.0', '1.3.1'), 'versionMismatch')
+assert.equal(moduleExports.__versionInfo(null).kind, 'versionInvalid')
+assert.equal(moduleExports.__versionInfo({ ok: false }).kind, 'versionInvalid')
+assert.equal(moduleExports.__versionInfo({ ok: true, version: '1.3.1', error: 'offline' }, '1.3.1').kind, 'failed')
+
+// The real tab controller, with explicitly ordered network completions. No
+// real host calls, archive writes or timing assumptions in these tests.
+const { createFoldControl, foldAllowed } = moduleExports.__fold
+const clean = { ok: true, state: 'original', canApply: true, canRevert: false }
+const patched = { ok: true, state: 'patched', canApply: false, canRevert: true }
+assert.equal(foldAllowed(clean, 'apply'), true)
+assert.equal(foldAllowed(patched, 'revert'), true)
+for (const invalid of [null, { ok: true, state: 'original' }, { ok: true, state: 'patched' },
+  { ...clean, ok: false }, { ...clean, canRevert: true }, { ...patched, state: 'mixed' },
+  { ...clean, state: 'unknown' }, { ...patched, canRevert: false }, { ...clean, canApply: 1 }]) {
+  assert.equal(foldAllowed(invalid, 'apply'), false)
+  assert.equal(foldAllowed(invalid, 'revert'), false)
+}
+const requests = [], notices = []
+const control = createFoldControl(value => notices.push(value), (url, options) => new Promise((resolve, reject) => {
+  assert.equal(url, '/dsh-interim-narration/fold-patch')
+  requests.push({ options, reject, answer: (data, ok = true) => resolve({ ok, json: async () => data }) })
+}))
+const firstLoad = control.open()
+control.close()
+assert.equal(requests[0].options.signal.aborted, true)
+const secondLoad = control.open()
+requests[1].answer(clean)
+await secondLoad
+requests[0].answer(patched)
+await firstLoad
+assert.deepEqual(notices.at(-1).status, clean, 'stale GET must not overwrite the new tab')
+const writing = control.change('apply')
+assert.equal(requests[2].options.method, 'POST')
+control.close()
+await control.open()
+await control.refresh()
+await control.change('apply')
+await control.change('revert')
+assert.equal(notices.at(-1).kind, 'saving')
+assert.equal(requests.length, 3, 'switching tabs must keep the write lock')
+requests[2].answer({ ...patched, action: 'apply', changed: true })
+await writing
+assert.equal(notices.at(-1).kind, 'saved')
+const interrupted = control.change('revert')
+requests[3].reject(new Error('connection dropped'))
+await interrupted
+assert.equal(notices.at(-1).kind, 'unconfirmed')
+await control.change('revert')
+assert.equal(requests.length, 4, 'a lost reply must never replay a write')
+const recheck = control.refresh()
+assert.equal(requests[4].options.method ?? 'GET', 'GET')
+requests[4].answer({ ...clean, state: 'unknown', canApply: false })
+await recheck
+await control.change('apply')
+assert.equal(requests.length, 5, 'unsupported hosts remain read-only')
+const failure = control.refresh()
+requests[5].reject(new Error('offline'))
+await failure
+assert.equal(notices.at(-1).kind, 'unavailable')
+control.close()
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 assert.equal(moduleExports.__version, pkg.version, 'the client bundle must carry the package version')

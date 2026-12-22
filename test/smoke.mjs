@@ -11,6 +11,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import {
   apply,
   inject,
@@ -47,6 +48,7 @@ import {
   META_ROUTE,
   VERSION,
   metaHandler,
+  readLatestVersion,
 } from '../lib/core.js'
 
 /** Minimal stand-in for a Cordis plugin context with a prompt registry. */
@@ -54,8 +56,11 @@ import {
   FOLD_PATCH_REPLACEMENTS,
   FOLD_PATCH_ROUTE,
   applyFoldPatch,
+  backupPathFor,
+  foldPatchHandler,
   foldPatchStatus,
   revertFoldPatch,
+  runPatchAction,
 } from '../lib/fold-patch.js'
 
 function fakeCtx({ withEvents = true } = {}) {
@@ -212,7 +217,8 @@ test('style changes the guidance line', () => {
 // --- toggles --------------------------------------------------------------
 
 test('minToolCalls changes the "simple task" threshold', () => {
-  assert.match(render({ minToolCalls: 0 }), /不超过 0 次工具调用/)
+  assert.match(render({ minToolCalls: 0 }), /硬性要求：使用工具时/)
+  assert.doesNotMatch(render({ minToolCalls: 0 }), /简单任务|超过 0 次/)
   assert.match(render({ minToolCalls: 7 }), /不超过 7 次工具调用/)
   assert.doesNotMatch(buildSectionText(resolveConfig({ minToolCalls: 7 })), /不超过 2 次/)
 })
@@ -269,14 +275,14 @@ test('a short reminder sits near the end of the system prompt', () => {
   const text = reminder.text()
   assert.match(text, /## 过程叙述提醒/)
   assert.match(text, /调用第一个工具之前/)
-  assert.match(text, /不要整轮只调工具、不说话/)
+  assert.match(text, /在批次间用 1–3 句正文交代新进展和下一步/)
+  assert.match(text, /完成就直接给答案/)
 })
 
 test('the reminder follows announcePlan, language and its own toggle', () => {
-  assert.match(buildReminderText(resolveConfig({ announcePlan: false })), /先写一句正文说明你准备做什么/)
-  assert.doesNotMatch(buildReminderText(resolveConfig({ announcePlan: false })), /第一步是什么/)
+  assert.doesNotMatch(buildReminderText(resolveConfig({ announcePlan: false })), /调用第一个工具之前|第一步|开场/)
   assert.match(buildReminderText(resolveConfig({ language: 'en' })), /## Narration reminder/)
-  assert.match(buildReminderText(resolveConfig({ language: 'en' })), /never run a whole turn of tool calls in silence/)
+  assert.match(buildReminderText(resolveConfig({ language: 'en' })), /report new progress.*between batches/)
 
   const { ctx, sections } = fakeCtx()
   apply(ctx, { reminder: false })
@@ -290,11 +296,27 @@ test('the English contract also forbids silent tool chains', () => {
 })
 
 test('the English contract also opens with the plan', () => {
-  assert.match(render({ language: 'en' }), /Right after the new message, before calling any tool/)
+  assert.match(render({ language: 'en' }), /before the first tool call open with 1–2 sentences/)
   assert.doesNotMatch(
     render({ language: 'en', announcePlan: false }),
-    /Right after the new message, before calling any tool/,
+    /before the first tool call/i,
   )
+})
+
+test('both languages and both contracts respect direct answers, a one-sentence cap and disabled openings', () => {
+  for (const contract of ['full', 'compact']) for (const language of ['en', 'zh']) {
+    for (const announcePlan of [true, false]) {
+      const cfg = resolveConfig({ contract, language, announcePlan, maxSentences: 1 })
+      const { text, reminder } = buildPreview(cfg, { silentSteps: 4 })
+      assert.doesNotMatch(text + reminder, /1–\d|每次调用工具之前|before each further tool call/i)
+      assert.match(text, /不用工具就直接回答|Without tools, answer directly/)
+      assert.match(text, /最终回答.*不再重复|最终回答.*再说一遍|final answer.*(?:never restate|does not repeat)/i)
+      assert.match(reminder, /1 句正文交代|one sentence of plain text/)
+      assert.match(reminder, /只剩最终回答时跳过|ready to answer/)
+      assert.equal(/调用任何工具之前|before the first tool call/i.test(text), announcePlan)
+      assert.equal(/调用第一个工具之前|before the first tool call/i.test(reminder), announcePlan)
+    }
+  }
 })
 
 // --- dynamic reminder (session events) ------------------------------------
@@ -404,6 +426,70 @@ test('a silent tool step escalates the next reminder', () => {
   })
   onSessionEvent(session, { type: 'turn/start', data: { turn: 2 } })
   assert.doesNotMatch(reminder.text({ agent: { session } }), /注意：最近一轮出现过/)
+})
+
+function narrationProbe(config = {}) {
+  const { ctx, sections, listeners } = fakeCtx()
+  apply(ctx, config)
+  const session = { id: 'cadence' }
+  const emit = (type, data) => listeners.get('session/event')(session, { type, data })
+  emit('turn/start', { turn: 1 })
+  return {
+    emit,
+    step(step, count, text = '') {
+      const calls = Array.from({ length: count }, () => ({ type: 'tool-call' }))
+      emit('assistant/message', { step, message: { content: [{ type: 'text', text }, ...calls] } })
+    },
+    reminder: () => sections[1].text({ session }),
+  }
+}
+
+test('short tasks respect the opening switch, and multiple calls in a batch count separately', () => {
+  const p = narrationProbe({ announcePlan: false, minToolCalls: 2 })
+  const base = p.reminder()
+  p.step(1, 2)
+  p.step(1, 2) // replay
+  assert.equal(p.reminder(), base)
+  p.step(2, 1)
+  assert.match(p.reminder(), /最近一轮出现过/)
+  const single = narrationProbe({ announcePlan: false, minToolCalls: 0 })
+  single.step(1, 1)
+  assert.match(single.reminder(), /最近一轮出现过/)
+})
+
+test('an announced short task needs no extra narration; crossing the limit with text is not a missed note', () => {
+  const p = narrationProbe()
+  const base = p.reminder()
+  p.step(1, 1, '先看配置。')
+  p.step(2, 1)
+  assert.equal(p.reminder(), base)
+  p.step(3, 2, '已定位配置，接下来核对结果。')
+  assert.equal(p.reminder(), base)
+  p.step(4, 1)
+  assert.match(p.reminder(), /最近一轮出现过/)
+})
+
+test('parallel tools count as a single silent step, and a cancelled turn never nags the next user', () => {
+  const p = narrationProbe({ announcePlan: false, minToolCalls: 2, escalateAfter: 2 })
+  const base = p.reminder()
+  p.step(1, 4)
+  assert.equal(p.reminder(), base)
+  p.step(2, 1)
+  assert.match(p.reminder(), /最近一轮出现过/)
+  p.emit('turn/end', { turn: 1, reason: 'cancelled' })
+  p.emit('turn/start', { turn: 2 })
+  assert.equal(p.reminder(), base)
+})
+
+test('silent work while narration is disabled cannot escalate immediately after enabling', () => {
+  const config = { enabled: false }
+  const p = narrationProbe(config)
+  p.step(1, 4)
+  assert.equal(p.reminder(), '')
+  config.enabled = true
+  assert.doesNotMatch(p.reminder(), /最近一轮出现过/)
+  p.step(2, 1)
+  assert.match(p.reminder(), /最近一轮出现过/)
 })
 
 test('enforce: false and escalateAfter keep the reminder static', () => {
@@ -877,44 +963,141 @@ test('live settings edits leave a debug line', () => {
 
 test('a broken log path never breaks mounting', () => {
   const { ctx, sections } = fakeCtx()
-  apply(ctx, { debug: true, logFile: path.join(os.tmpdir(), 'no-such-dir-xyz', 'a.log') })
+  // A regular file cannot be the parent directory of a log.
+  apply(ctx, { debug: true, logFile: path.join(import.meta.filename, 'a.log') })
   assert.equal(sections.length, 2)
 })
 
-test('the local fold patch applies and reverts in place', () => {
+// Minimal, correctly framed ASAR. The source file deliberately contains the
+// old strings too, as it does in DSH 0.3.0-rc.4. Only lib/client.js runs.
+const oldClient = FOLD_PATCH_REPLACEMENTS.map(item => item.original).join(' BBB ')
+function archive(client = oldClient, { source = oldClient, entry = {} } = {}) {
+  const src = Buffer.from(source)
+  const js = Buffer.from(client)
+  const header = { files: {} }
+  let dir = header
+  for (const name of ['dsh', 'node_modules', '@deepseek-ai', 'dsh-client-ui-chat']) {
+    dir = dir.files[name] = { files: {} }
+  }
+  dir.files.src = { files: { 'view.tsx': { offset: '0', size: src.length } } }
+  dir.files.lib = { files: { 'client.js': { offset: String(src.length), size: js.length, ...entry } } }
+  const json = Buffer.from(JSON.stringify(header))
+  const headerSize = 8 + Math.ceil(json.length / 4) * 4
+  const prefix = Buffer.alloc(8 + headerSize)
+  for (const [i, value] of [4, headerSize, headerSize - 4, json.length].entries()) prefix.writeUInt32LE(value, i * 4)
+  json.copy(prefix, 16)
+  return Buffer.concat([prefix, src, js])
+}
+
+async function withArchive(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-fold-'))
   const file = path.join(dir, 'app.asar')
-  const original = `AAA ${FOLD_PATCH_REPLACEMENTS.map((item) => item.original).join(' BBB ')} CCC`
   try {
-    fs.writeFileSync(file, original)
-    assert.equal(foldPatchStatus(file).state, 'original')
-    applyFoldPatch(file)
-    const patched = fs.readFileSync(file, 'utf8')
-    const applied = foldPatchStatus(file)
-    assert.equal(applied.state, 'patched')
-    assert.ok(patched.includes(FOLD_PATCH_REPLACEMENTS[0].patched))
-    assert.equal(Buffer.byteLength(patched), Buffer.byteLength(original))
-    assert.ok(applied.meta, 'a patched archive records when it was patched')
-    assert.equal(applied.stale, false)
-
-    // Simulate a DSH update: the archive is replaced but the sidecar stays.
-    fs.writeFileSync(file, original)
-    const afterUpdate = foldPatchStatus(file)
-    assert.equal(afterUpdate.state, 'original')
-    assert.equal(afterUpdate.stale, true, 'original bytes plus a sidecar means the patch was lost')
-    applyFoldPatch(file)
-    assert.equal(foldPatchStatus(file).stale, false, 're-applying clears the stale flag')
-
-    revertFoldPatch(file)
-    assert.equal(fs.readFileSync(file, 'utf8'), original)
-    const reverted = foldPatchStatus(file)
-    assert.equal(reverted.state, 'original')
-    assert.equal(reverted.meta, null, 'reverting removes the sidecar')
-    assert.equal(reverted.stale, false)
+    fs.writeFileSync(file, archive())
+    return await fn(file)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
-})
+}
+
+test('a compatible legacy archive changes only the compiled entry and reverts exactly', () => withArchive(file => {
+  const initial = foldPatchStatus(file)
+  assert.equal(initial.state, 'original')
+  assert.equal(initial.canApply, true)
+  assert.equal(initial.canRevert, false)
+  const applied = applyFoldPatch(file)
+  assert.equal(applied.state, 'patched')
+  assert.equal(applied.canRevert, true)
+  assert.ok(applied.meta)
+  assert.deepEqual(fs.readFileSync(file), archive(FOLD_PATCH_REPLACEMENTS.map(m => m.patched).join(' BBB ')))
+  assert.deepEqual(fs.readFileSync(backupPathFor(file)), archive())
+  const reverted = revertFoldPatch(file)
+  assert.equal(reverted.state, 'original')
+  assert.equal(reverted.meta, null)
+  assert.deepEqual(fs.readFileSync(file), archive())
+  assert.equal(applyFoldPatch(file).canRevert, true, 'an exact backup can be reused')
+}))
+
+test('source-only, duplicate, mixed, protected and malformed matches never authorize writes', () => withArchive(file => {
+  const [a, b, c] = FOLD_PATCH_REPLACEMENTS
+  for (const bytes of [
+    archive('export const minified = true'), Buffer.from(oldClient), archive().subarray(0, -1),
+    archive([a.original, a.original, c.original].join(' ')), archive(b.original),
+    archive([a.original, b.patched, c.original].join(' ')),
+    archive(oldClient, { entry: { integrity: { algorithm: 'SHA256' } } }),
+    archive(oldClient, { entry: { offset: '-1' } }), archive(oldClient, { entry: { unpacked: true } }),
+    archive([a.patched, b.patched, c.patched].join(' ')),
+  ]) {
+    fs.writeFileSync(file, bytes)
+    const status = foldPatchStatus(file)
+    assert.equal(status.canApply, false)
+    assert.equal(status.canRevert, false)
+    assert.throws(() => applyFoldPatch(file), /兼容检查/)
+    assert.throws(() => revertFoldPatch(file), /兼容检查/)
+    assert.deepEqual(fs.readFileSync(file), bytes)
+    assert.deepEqual(fs.readdirSync(path.dirname(file)), ['app.asar'])
+  }
+}))
+
+test('a stale same-size backup cannot replace an updated installation', () => withArchive(file => {
+  applyFoldPatch(file)
+  const updated = archive(oldClient, { source: 'Z' + oldClient.slice(1) })
+  assert.equal(updated.length, archive().length)
+  fs.writeFileSync(file, updated)
+  const afterUpdate = foldPatchStatus(file)
+  assert.equal(afterUpdate.stale, true)
+  assert.equal(afterUpdate.canApply, false)
+  assert.throws(() => revertFoldPatch(file), /兼容检查/)
+  assert.throws(() => applyFoldPatch(file), /兼容检查/)
+  assert.deepEqual(fs.readFileSync(file), updated)
+  assert.deepEqual(fs.readFileSync(backupPathFor(file)), archive())
+}))
+
+test('a corrupted backup or occupied staging file cannot damage a live file', () => withArchive(file => {
+  const staging = `${file}.interleaved.tmp`
+  fs.writeFileSync(staging, 'not ours')
+  assert.throws(() => applyFoldPatch(file), { code: 'EEXIST' })
+  assert.deepEqual(fs.readFileSync(file), archive())
+  assert.equal(fs.readFileSync(staging, 'utf8'), 'not ours')
+  fs.unlinkSync(staging)
+  applyFoldPatch(file)
+  const patched = fs.readFileSync(file)
+  fs.writeFileSync(backupPathFor(file), Buffer.alloc(patched.length))
+  assert.equal(foldPatchStatus(file).canRevert, false)
+  assert.throws(() => revertFoldPatch(file), /兼容检查/)
+  assert.deepEqual(fs.readFileSync(file), patched)
+}))
+
+test('concurrent inspections share one async helper and reject overlapping writes', () => withArchive(async file => {
+  const pending = runPatchAction('status', file)
+  assert.equal(typeof pending.then, 'function')
+  assert.equal(runPatchAction('status', file), pending)
+  await assert.rejects(runPatchAction('apply', file), { status: 409 })
+  assert.equal((await pending).canApply, true)
+  assert.deepEqual(fs.readFileSync(file), archive())
+}))
+
+test('the route rejects malformed writes and never patches a source-only match', () => withArchive(async file => {
+  const bytes = archive('compiled differently')
+  fs.writeFileSync(file, bytes)
+  async function call(method, body = '', contentType = 'application/json') {
+    const req = Object.assign(Readable.from([body]), { method, headers: { 'content-type': contentType } })
+    const res = { writeHead(code) { this.code = code }, end(value) { this.payload = value && JSON.parse(String(value)) } }
+    await foldPatchHandler(req, res, () => file)
+    return res
+  }
+  assert.equal((await call('DELETE')).code, 405)
+  assert.equal((await call('POST', '{}', 'text/plain')).code, 415)
+  assert.equal((await call('POST', 'x'.repeat(65537))).code, 413)
+  for (const invalid of ['null', '{', '{}', '{"action":"other"}']) assert.equal((await call('POST', invalid)).code, 400)
+  const status = await call('GET')
+  assert.equal(status.code, 200)
+  assert.equal(status.payload.state, 'unknown')
+  assert.equal(status.payload.canApply, false)
+  assert.equal((await call('HEAD')).payload, undefined)
+  assert.equal((await call('POST', '{"action":"apply"}')).code, 400)
+  assert.deepEqual(fs.readFileSync(file), bytes)
+}))
 
 test('the fold-patch route is registered when webServer is available', () => {
   const registrations = []
@@ -938,6 +1121,8 @@ test('the fold-patch route is registered when webServer is available', () => {
   assert.ok(meta, 'the version route must be registered')
   assert.equal(fold.kind, 'exact')
   assert.equal(meta.kind, 'exact')
+  assert.equal(fold.auth, 'required')
+  assert.equal(meta.auth, 'required')
   assert.equal(typeof fold.handler, 'function')
   assert.equal(typeof meta.handler, 'function')
 })
@@ -960,6 +1145,41 @@ test('an invalid live config falls back to the last valid setting', () => {
   raw.style = 'verbose'
   assert.equal(main.text(), before)
   assert.equal(sections.length, 2)
+})
+
+test('a failed initial read is inert and recovery keeps disabled and skip policies', () => {
+  const { ctx, sections } = fakeCtx()
+  let failing = true, active = false
+  const raw = { enabled: ref(() => { if (failing) throw new Error('temporary'); return active }), subagents: 'skip' }
+  apply(ctx, raw)
+  const texts = context => sections.map(section => section.text(context))
+  const child = { session: { header: { origin: 'subagent' } } }
+  assert.deepEqual(texts(), ['', ''])
+  failing = false
+  assert.deepEqual(texts(), ['', ''])
+  failing = true
+  assert.deepEqual(texts(), ['', ''])
+  active = true
+  failing = false
+  assert.ok(texts().every(Boolean))
+  raw.subagents = ref(() => { throw new Error('unreadable') })
+  assert.deepEqual(texts(child), ['', ''])
+  raw.subagents = 'inherit'
+  assert.ok(texts(child).every(Boolean))
+})
+
+test('manual version checks coalesce, report bad metadata and can retry', async () => {
+  const realFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => ({ ok: true, json: async () => ++calls === 1 ? {} : { version: VERSION } })
+  try {
+    const results = await Promise.all(Array.from({ length: 10 }, () => readLatestVersion(true)))
+    assert.equal(calls, 1)
+    assert.ok(results.every(value => value.latest === null && value.error))
+    assert.equal((await readLatestVersion(true)).latest, VERSION)
+    assert.equal((await readLatestVersion()).latest, VERSION)
+    assert.equal(calls, 2)
+  } finally { globalThis.fetch = realFetch }
 })
 
 test('the meta route reports the installed and latest npm versions', async () => {

@@ -82,7 +82,7 @@ function isTask(body, task) {
 }
 
 /** Start an OpenAI-compatible mock that lets the parent call the subagent tool. */
-async function startMock() {
+async function startMock(opening) {
   const requests = []
   let parentRequests = 0
   const server = http.createServer(async (req, res) => {
@@ -113,6 +113,9 @@ async function startMock() {
     const wantsToolCall = parent && parentRequests === 1
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
     if (wantsToolCall) {
+      if (opening) {
+        res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: opening }, finish_reason: null }] }))
+      }
       res.write(
         sseChunk({
           ...base,
@@ -120,7 +123,7 @@ async function startMock() {
             {
               index: 0,
               delta: {
-                role: 'assistant',
+                ...(!opening && { role: 'assistant' }),
                 tool_calls: [
                   {
                     index: 0,
@@ -171,111 +174,131 @@ if (!cli) {
   process.exit(0)
 }
 
-const started = Date.now()
-const profile = `${PROFILE_PREFIX}-${Date.now().toString(36)}`
-const dshHome = process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh')
-const profileDir = path.join(dshHome, 'profiles', profile)
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-narration-subagent-'))
-const logFile = path.join(tmp, 'narration.log')
-const overlay = path.join(tmp, 'overlay.yml')
-const mock = await startMock()
+// Run the same real delegation with three different narration conditions. A
+// positive-only test cannot detect a reminder that fires on every tool call.
+for (const scenario of [
+  { name: 'missed-opening', announcePlan: true, opening: '', escalate: true },
+  { name: 'short-quiet', announcePlan: false, opening: '', escalate: false },
+  { name: 'already-narrated', announcePlan: true, opening: 'Checking with a helper.', escalate: false },
+]) {
+  const started = Date.now()
+  const profile = `${PROFILE_PREFIX}-${Date.now().toString(36)}`
+  const dshHome = process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh')
+  const profileDir = path.join(dshHome, 'profiles', profile)
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-narration-subagent-'))
+  const logFile = path.join(tmp, 'narration.log')
+  const overlay = path.join(tmp, 'overlay.yml')
+  const mock = await startMock(scenario.opening)
 
-try {
-  console.log(`e2e-subagent: profile=${profile} mock=http://127.0.0.1:${mock.port}`)
+  try {
+    console.log(`e2e-subagent: ${scenario.name} profile=${profile} mock=http://127.0.0.1:${mock.port}`)
 
-  const created = await runCli(cli, ['--profile', profile, '--from-default-profile', 'headless', '--dump-config'], {
-    cwd: tmp,
-    timeout: 120000,
-  })
-  assert(created.status === 0, `profile creation failed: ${created.stderr || created.stdout}`)
-  assert(fs.existsSync(path.join(profileDir, 'package.json')), 'profile package.json missing')
+    const created = await runCli(cli, ['--profile', profile, '--from-default-profile', 'headless', '--dump-config'], {
+      cwd: tmp,
+      timeout: 120000,
+    })
+    assert(created.status === 0, `profile creation failed: ${created.stderr || created.stdout}`)
+    assert(fs.existsSync(path.join(profileDir, 'package.json')), 'profile package.json missing')
 
-  const pluginDest = path.join(profileDir, 'node_modules', 'dsh-interim-narration')
-  fs.cpSync(path.join(ROOT, 'lib'), path.join(pluginDest, 'lib'), { recursive: true })
-  for (const file of ['package.json', 'cordis.patch.yml']) fs.copyFileSync(path.join(ROOT, file), path.join(pluginDest, file))
+    const pluginDest = path.join(profileDir, 'node_modules', 'dsh-interim-narration')
+    fs.cpSync(path.join(ROOT, 'lib'), path.join(pluginDest, 'lib'), { recursive: true })
+    for (const file of ['package.json', 'cordis.patch.yml']) fs.copyFileSync(path.join(ROOT, file), path.join(pluginDest, file))
 
-  const yaml = [
-    '- id: llm-pi-ai',
-    '  config:',
-    '    providers:',
-    '      mock:',
-    '        api: openai-completions',
-    '        apiKeyEnv: MOCK_API_KEY',
-    `        baseURL: http://127.0.0.1:${mock.port}/v1`,
-    '        models:',
-    '          - id: mock-model',
-    '- id: agent-default-model',
-    '  config:',
-    '    provider: mock',
-    '    model: mock-model',
-    '- insert:',
-    '    - id: dsh-interim-narration',
-    '      name: dsh-interim-narration',
-    '      config:',
-    '        enabled: true',
-    '        language: zh',
-    '        subagents: skip',
-    '        debug: true',
-    `        logFile: ${logFile.replace(/\\/g, '/')}`,
-  ].join('\n')
-  fs.writeFileSync(overlay, `${yaml}\n`)
+    const yaml = [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      mock:',
+      '        api: openai-completions',
+      '        apiKeyEnv: MOCK_API_KEY',
+      `        baseURL: http://127.0.0.1:${mock.port}/v1`,
+      '        models:',
+      '          - id: mock-model',
+      '- id: agent-default-model',
+      '  config:',
+      '    provider: mock',
+      '    model: mock-model',
+      '- insert:',
+      '    - id: dsh-interim-narration',
+      '      name: dsh-interim-narration',
+      '      config:',
+      '        enabled: true',
+      '        language: zh',
+      `        announcePlan: ${scenario.announcePlan}`,
+      '        maxSentences: 1',
+      '        minToolCalls: 2',
+      '        contract: compact',
+      '        subagents: skip',
+      '        debug: true',
+      `        logFile: ${logFile.replace(/\\/g, '/')}`,
+    ].join('\n')
+    fs.writeFileSync(overlay, `${yaml}\n`)
 
-  const task = await runCli(cli, ['--profile', profile, '--patch', overlay, parentTask], {
-    cwd: tmp,
-    env: { MOCK_API_KEY: 'mock-key', DSH_PERMISSION_MODE: 'danger-full-access' },
-  })
-  assert(task.status === 0, `headless task failed (exit ${task.status}): ${(task.stderr || task.stdout || '').slice(-800)}`)
-  assert(String(task.stdout ?? '').includes('PARENT-OK'), `task output did not contain PARENT-OK: ${String(task.stdout ?? '').slice(-400)}`)
+    const task = await runCli(cli, ['--profile', profile, '--patch', overlay, parentTask], {
+      cwd: tmp,
+      env: { MOCK_API_KEY: 'mock-key', DSH_PERMISSION_MODE: 'danger-full-access' },
+    })
+    assert(task.status === 0, `headless task failed (exit ${task.status}): ${(task.stderr || task.stdout || '').slice(-800)}`)
+    assert(String(task.stdout ?? '').includes('PARENT-OK'), `task output did not contain PARENT-OK: ${String(task.stdout ?? '').slice(-400)}`)
 
-  const childRequests = mock.requests.filter(({ body }) => isTask(body, childTask))
-  const parentRequests = mock.requests.filter(({ body }) => isTask(body, parentTask))
-  if (process.env.DSH_E2E_TRACE === '1') {
-    for (const { body } of mock.requests) {
-      const who = isTask(body, parentTask) ? 'parent' : isTask(body, childTask) ? 'child' : 'aux'
-      console.log(who, body.messages.map(m => {
-        const text = JSON.stringify(m.content ?? '')
-        return [m.role, text.length, text.includes('## 过程叙述提醒') ? 'reminder' : '',
-          text.includes('最近一轮出现过') ? 'escalation' : '', m.tool_calls?.length ?? ''].filter(Boolean).join(':')
-      }).join(' '))
+    const childRequests = mock.requests.filter(({ body }) => isTask(body, childTask))
+    const parentRequests = mock.requests.filter(({ body }) => isTask(body, parentTask))
+    if (process.env.DSH_E2E_TRACE === '1') {
+      for (const { body } of mock.requests) {
+        const who = isTask(body, parentTask) ? 'parent' : isTask(body, childTask) ? 'child' : 'aux'
+        console.log(who, body.messages.map(m => {
+          const text = JSON.stringify(m.content ?? '')
+          return [m.role, text.length, text.includes('## 过程叙述提醒') ? 'reminder' : '',
+            text.includes('最近一轮出现过') ? 'escalation' : '', m.tool_calls?.length ?? ''].filter(Boolean).join(':')
+        }).join(' '))
+      }
+      console.log('escalated assemblies:', fs.readFileSync(logFile, 'utf8').split('\n').filter(l => l.includes('reminder-escalated')).length)
     }
-    console.log('escalated assemblies:', fs.readFileSync(logFile, 'utf8').split('\n').filter(l => l.includes('reminder-escalated')).length)
+    assert(childRequests.length >= 1, 'the mock never received a child (subagent) chat request')
+    assert(parentRequests.length >= 2, 'the parent request never continued after the tool call')
+    for (const entry of childRequests) {
+      const text = instructionTexts(entry.body).join('\n')
+      assert(!text.includes('## 过程叙述'), 'subagent request still carries the narration contract')
+      assert(!text.includes('最近一轮出现过'), 'subagent request still carries the escalation')
+    }
+    assert(
+      parentRequests.every(({ body }) => systemTextOf(body).includes('## 过程叙述（') && systemTextOf(body).includes('## 过程叙述提醒')),
+      'parent requests must keep both narration sections',
+    )
+
+    const hasEscalation = ({ body }) => instructionTexts(body).some(text =>
+      text.includes('## 过程叙述提醒') && text.includes('最近一轮出现过'))
+    assert(!hasEscalation(parentRequests[0]), 'no initial escalation')
+    const initial = systemTextOf(parentRequests[0].body)
+    assert(initial.includes('调用第一个工具之前') === scenario.announcePlan, 'host ignored opening switch')
+    assert(initial.includes('用 1 句正文交代新进展'), 'host ignored the one-sentence cap')
+    assert(initial.includes('不再重复过程'), 'missing standalone final-answer guidance')
+    assert(parentRequests[1].body.messages.some(message => message.role === 'tool' && message.tool_call_id === 'call_probe_1'),
+      'the second parent request must follow the probe tool result')
+    if (scenario.opening) {
+      assert(parentRequests[1].body.messages.some(m => m.role === 'assistant' && JSON.stringify(m.content)?.includes(scenario.opening)),
+        'the scripted progress note must reach the next request as assistant text')
+    }
+    assert(hasEscalation(parentRequests[1]) === scenario.escalate, `unexpected reminder after delegation: ${scenario.name}`)
+    if (!scenario.escalate) assert(!parentRequests.some(hasEscalation), 'unexpected late reminder')
+
+    assert(fs.existsSync(logFile), 'debug log was not written')
+    const logText = fs.readFileSync(logFile, 'utf8')
+    assert(/mounted order=\d+.*subagents=skip/.test(logText), 'debug log does not show subagents=skip')
+
+    console.log(
+      `e2e-subagent: PASS (${((Date.now() - started) / 1000).toFixed(1)}s) ` +
+        `parentRequests=${parentRequests.length} childRequests=${childRequests.length} requests=${mock.requests.length}`,
+    )
+  } catch (error) {
+    console.error(`e2e-subagent: FAIL - ${error instanceof Error ? error.message : String(error)}`)
+    process.exitCode = 1
+    break
+  } finally {
+    await mock.close()
+    removeDir(profileDir)
+    removeDir(tmp)
   }
-  assert(childRequests.length >= 1, 'the mock never received a child (subagent) chat request')
-  assert(parentRequests.length >= 2, 'the parent request never continued after the tool call')
-  for (const entry of childRequests) {
-    const text = instructionTexts(entry.body).join('\n')
-    assert(!text.includes('## 过程叙述'), 'subagent request still carries the narration contract')
-    assert(!text.includes('最近一轮出现过'), 'subagent request still carries the escalation')
-  }
-  assert(
-    parentRequests.every(({ body }) => systemTextOf(body).includes('## 过程叙述（') && systemTextOf(body).includes('## 过程叙述提醒')),
-    'parent requests must keep both narration sections',
-  )
-
-  const hasEscalation = ({ body }) => instructionTexts(body).some(text =>
-    text.includes('## 过程叙述提醒') && text.includes('最近一轮出现过'))
-  assert(!hasEscalation(parentRequests[0]), 'no initial escalation')
-  assert(parentRequests[1].body.messages.some(message => message.role === 'tool' && message.tool_call_id === 'call_probe_1'),
-    'the second parent request must follow the probe tool result')
-  assert(hasEscalation(parentRequests[1]),
-    'a committed silent parent tool step must escalate the next reminder')
-
-  assert(fs.existsSync(logFile), 'debug log was not written')
-  const logText = fs.readFileSync(logFile, 'utf8')
-  assert(/mounted order=\d+.*subagents=skip/.test(logText), 'debug log does not show subagents=skip')
-
-  console.log(
-    `e2e-subagent: PASS (${((Date.now() - started) / 1000).toFixed(1)}s) ` +
-      `parentRequests=${parentRequests.length} childRequests=${childRequests.length} requests=${mock.requests.length}`,
-  )
-  process.exitCode = 0
-} catch (error) {
-  console.error(`e2e-subagent: FAIL - ${error instanceof Error ? error.message : String(error)}`)
-  process.exitCode = 1
-} finally {
-  await mock.close()
-  removeDir(profileDir)
-  removeDir(tmp)
 }
 
 /** Remove a temporary directory without ever failing the test run. */

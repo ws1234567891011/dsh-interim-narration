@@ -29,7 +29,9 @@ form. You can expect an initial reply within a few days.
 - The settings page writes only through the host `configForms` / `settings` services, into the
   current profile's `cordis.patch.yml`. It touches the Chat display namespace (`ui-chat`) only when
   the user clicks a display control.
-- One install-time option (`foldPatchAsar`) edits the running DSH `app.asar` to hide an already
-  folded reply when the user speaks again; it runs only when the user enables it from the page.
+- The Interjections tab checks the compiled chat module in `app.asar` (`foldPatchAsar` overrides
+  its location). Only an explicit action on a compatible legacy build can replace it. Files with
+  integrity metadata on the target module, ambiguous matches or mismatched backups are refused.
+  Reverting also requires an exact backup. Neither opening the page nor checking status writes files.
 - Network: the version-check button fetches the package's `latest` dist-tag from the npm registry.
   The host supplies `@deepseek-ai/schemastery` at runtime; tests install it locally.

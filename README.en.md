@@ -7,7 +7,7 @@
 
 **English** | [简体中文](README.md)
 
-This plugin makes the agent in DeepSeek Harness talk while it works. Every turn it opens with a sentence or two about how it reads your message and what it is about to do, then drops a short note after each batch of tool calls, instead of quietly chaining tools and dumping one big answer at the end.
+When a task needs tools, ask your DeepSeek Harness assistant to explain the goal and first step up front. If work remains and something has changed, it reports the result and next step. **Direct answers need no preamble. Finished tasks need no progress recap.**
 
 It looks roughly like this (together with the chat's "work steps" setting):
 
@@ -24,7 +24,7 @@ Those paragraphs are process commentary for you, not the model's raw chain-of-th
 
 ![Plugin settings page](docs/images/settings-page.png)
 
-The page has five tabs: Basics, Prompt, Display, Interjections and Advanced. In Prompt, simulate 0–5 silent steps to see when the extra reminder appears. This does not save settings. Auto previews in Chinese; install-time overrides appear only if the host exposes them.
+The page has five tabs: Basics, Prompt, Display, Interjections and Advanced. Prompt simulates silent steps with no opening and one call per step. This does not save settings. Auto previews in Chinese; install-time overrides appear only if the host exposes them.
 
 What the narration looks like in the chat (illustrative, colours follow your theme):
 
@@ -58,14 +58,17 @@ The fields you'll actually touch:
 | Field | Default | What it does |
 | --- | --- | --- |
 | `enabled` | on | Turning it off empties the prompt section; the plugin stays mounted |
-| `style` | standard | How much it talks: concise 2 / standard 3 / verbose 5 sentences |
-| `contract` | full | Switch to compact to save about 59% of the contract characters; same rules, fewer explanations |
-| `maxSentences` | 0 | 0 follows the `style` budget; 1–10 pins it |
+| `style` | standard | Progress note limit: concise 2 / standard 3 / verbose 5 sentences |
+| `contract` | full | Compact keeps the same cadence with fewer explanations and examples |
+| `maxSentences` | 0 | 0 follows the preset; 1–10 is a cap, not a target. A cap of one includes the opening |
+| `minToolCalls` | 2 | Allow tasks with at most this many calls to skip intermediate notes; 0 removes the exception for tool tasks |
 | `language` | auto | Follows the language of your last message; can be pinned to Chinese or English |
-| `announcePlan` | on | Opens each turn with understanding and plan |
-| `enforce` | on | If a tool step had no narration, the next reminder gets sharper |
+| `announcePlan` | on | State the goal and first step before using tools, even for short tasks |
+| `enforce` | on | When reminders are on, escalate only for a missed opening or silence beyond the short-task allowance |
 | `escalateAfter` | 1 | How many silent steps before it gets sharper; 1 is the most eager |
 | `subagents` | inherit | Whether helper (subagent) sessions narrate too; "skip" keeps it on the main agent |
+
+By default, the assistant can say “I’ll compare the amounts in the two spreadsheets”, read both, then give the differences. It need not narrate each read. With the opening off, the same short task needs no progress notes. Three tools called in parallel count as three calls but just one silent step.
 
 `order`, `text`, `extra` and `logFile` are install-time options — edit `cordis.patch.yml` in your profile for those.
 
@@ -93,38 +96,34 @@ Narration needs no extra model call. Check npm queries the registry; the optiona
 The plugin reuses rendered prompts in memory for the current configuration. It does not control server caches.
 
 - With unchanged settings and language, the main contract stays stable. Cache hits depend on the provider.
-- The end-of-prompt reminder is dynamic: a silent step adds a line. Since 0.7.0 that line stays identical for the rest of the turn, so the prefix changes once when it appears and once when it clears, not on every step.
+- When a reminder is due, one fixed line is added for the rest of the turn. Each new turn starts fresh, even after cancellation.
 - `language: auto` locks onto the first user message with a detectable language per turn. When assembly precedes message admission, the first request can use the previous language (Chinese if none).
 - The host's own runtime snapshot (all English, `source.kind = runtime-context`) is not "something you said"; since 1.2.1 it is skipped, so a short message like `ok` no longer flips the turn into English.
 - In our DSH 0.3.0-rc.4 test the reminder update was appended to history without changing the original system message. Other adapters can rebuild the system prompt instead.
 
 To maximise cache hits: pin the language, turn `enforce` off when you don't need the safety net, and avoid editing settings in the middle of a conversation.
 
-## Fold after an interjection (local switch)
+## Why can't I collapse a whole turn after an interjection?
 
-DSH has a built-in behaviour: if you send a message while a turn is still running, that turn's process group stays open for the rest of the turn and cannot be folded when it finishes — `ui-chat` treats "there was an interjection" as a permanent reason to keep it open. Since 1.0.0 the plugin exposes a local switch at Settings → Interim narration → Interjections (the plugin page's config is the same page):
+DSH 0.3.0-rc.4 keeps the groups on either side of a mid-turn message separate. You can collapse individual groups, not the whole turn. For ordinary turns, use the fold-after-answer preset under Display. No patch is needed.
 
-- the status line shows "patched / original / mixed" plus the `app.asar` path and size;
-- **Apply patch** rewrites three equal-length byte ranges in the installed `resources/app.asar` and keeps a backup named `app.asar.bak-interleaved`;
-- **Restore** copies the backup back.
+The legacy patch in Settings → Interim narration → Interjections is unavailable on this build. Since 1.3.1 a match in bundled source files does not count. Only the compiled chat module is checked. Both actions stay disabled if verification fails; normal narration still works.
 
-Restart DSH fully after changing it. A DSH update overwrites `app.asar`, the status returns to "original", and one more click re-applies it. This switch touches local files only; it writes no profile config and is not part of the npm release.
-
-Since 1.1.0 the patch also writes a `.interleaved.json` sidecar next to `app.asar`; after a DSH update, if the installed file no longer carries the patch, the page says "a patch was applied earlier, but the current install has none (probably a DSH update)" instead of pretending it was never patched.
+On compatible legacy builds, explicitly enabling this option backs up and replaces the local `resources/app.asar`. Restart DSH afterwards. Reverting requires a backup that matches the current installation. **Never restore an older DSH build over a newer one.** If the connection drops, check the status again rather than repeating the action.
 
 ## Settings page: sidebar entry and horizontal tabs (1.0.1+)
 
 - Besides Settings → Interim narration, the page now also appears in the sidebar as an "Interim narration" row; opening it shows the full page. Hosts without a sidebar slot skip this automatically.
 - The page uses horizontal tabs: Basics / Prompt / Display / Interjections / Advanced, showing one section at a time instead of a long column.
-- Inactive panels stay mounted, so the prompt preview and patch status keep refreshing in the background.
+- Switching tabs preserves drafts. Only opening Interjections or requesting a recheck reads the patch status.
 
 Since 1.0.1 both ship with the npm package and the GitHub release; each tab also has its own “Reset this page”, with “Reset everything” at the top-left.
 
 ## 1.1.0 additions
 
-- **Bad config no longer breaks a turn**: if the profile patch becomes invalid, the plugin keeps using the last valid settings and writes a `config-invalid` debug line instead of failing the request.
-- **Version row**: the page shows the installed version plus a “Check npm” button; the result reminds you that a copied profile install can drift and suggests a link install.
-- **Patch lifecycle**: the interjection patch records metadata, so after a DSH update the page can say the patch was lost and needs re-applying.
+- **Configuration read errors**: the plugin keeps the last valid settings or contributes no prompts until the first successful read. DSH still validates configuration before loading the plugin.
+- **Check npm**: the page shows its own version and checks the host version before comparing it with npm. A mismatch calls for a refresh or restart. Nothing is installed automatically.
+- **Patch status**: compatibility is rechecked after installation changes. An old backup is never enough to authorize a restore.
 - **Subagent end-to-end test**: `npm run test:e2e:subagent` makes the parent agent call the real `subagent` tool and asserts the child request carries no narration section while the parent keeps both.
 
 Since 1.1.0 these ship with the npm package and the GitHub release; upgrading from 1.0.2 needs no config changes.
