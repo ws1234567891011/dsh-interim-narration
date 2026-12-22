@@ -12,6 +12,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { answerMatches, observeRun, summarise, totals } from './ab/metrics.mjs'
 import {
   apply,
   inject,
@@ -443,6 +444,53 @@ function narrationProbe(config = {}) {
     reminder: () => sections[1].text({ session }),
   }
 }
+
+test('only substantive text before the first tool is an opening; answers are not tool progress', () => {
+  const tool = { type: 'tool-call', name: 'read' }
+  const text = text => ({ type: 'text', text })
+  for (const [content, opened] of [
+    [[text('先核对金额。'), tool], true],
+    [[text('好的。'), text('先核对金额。'), tool], true],
+    [[text('好'), text('的。'), tool], false],
+    [[text('好的！我继续。'), tool], false],
+    [[text('OK，'), tool], false],
+    [[text('……'), tool], false],
+    [[text('好的，已核对金额。'), tool], true],
+    [[text('差 2 元。'), tool], true],
+    [[text('OK!'), tool], false],
+    [[text('OK，先查合同。'), tool], true],
+    [[tool, text('再看发票。')], false],
+    [[{ type: 'reasoning', text: 'not visible' }, tool], false],
+  ]) {
+    const t = createNarrationTracker()
+    const cfg = resolveConfig({})
+    const step = (step, blocks) => t.observe('opening', { type: 'assistant/message', data: { step, message: { content: blocks } } }, cfg)
+    step(1, content)
+    assert.equal(t.state('opening').opened, opened, JSON.stringify(content))
+    assert.equal(t.escalationSteps('opening'), opened ? 0 : 1)
+    step(2, [text('金额相符。')])
+    assert.equal(t.state('opening').narratedSteps, Number(opened))
+    assert.equal(t.state('opening').toolSteps, 1)
+    assert.equal(t.silentSteps('opening'), 0)
+    assert.equal(t.escalationSteps('opening'), opened ? 0 : 1, 'a latched reminder stays stable until the next turn')
+  }
+  const direct = createNarrationTracker()
+  direct.observe('plain', { type: 'assistant/message', data: { message: { content: [text('答案是 42。')] } } })
+  assert.equal(direct.state('plain').narratedSteps, 0)
+  assert.equal(direct.state('plain').toolSteps, 0)
+})
+
+test('standalone text breaks a silence streak when steering continues the same turn', () => {
+  const p = narrationProbe({ escalateAfter: 2 })
+  const base = p.reminder()
+  p.step(1, 1)
+  p.step(2, 0, '第一份金额一致。')
+  p.emit('user/message', { content: '也查第二份。' })
+  p.step(3, 2)
+  assert.equal(p.reminder(), base)
+  p.step(4, 1)
+  assert.notEqual(p.reminder(), base)
+})
 
 test('short tasks respect the opening switch, and multiple calls in a batch count separately', () => {
   const p = narrationProbe({ announcePlan: false, minToolCalls: 2 })
@@ -914,6 +962,51 @@ test('all user payload shapes exclude host reminders', () => {
   assert.equal(tracker.language('raw'), undefined)
 })
 
+test('notices and relays cannot pick the parent language before a real message', () => {
+  const { ctx, sections, listeners } = fakeCtx()
+  apply(ctx, { language: 'auto', subagents: 'skip' })
+  const session = { id: 'main' }
+  const send = (type, data) => listeners.get('session/event')(session, { type, data })
+  send('turn/start', { turn: 1 })
+  send('user/message', { content: '先检查文件' })
+  send('turn/start', { turn: 2 })
+  send('user/message', { content: 'ok' })
+  for (const kind of ['agent-message', 'subagent-settled', 'runtime-context']) {
+    const message = { source: { kind }, role: 'user', content: 'Background agent has finished.' }
+    for (const body of [message, { message }, { source: message.source, message: { content: message.content } }]) {
+      send('user/message', body)
+      assert.match(sections[0].text({ session }), /过程叙述/)
+      assert.match(sections[1].text({ session }), /过程叙述提醒/)
+    }
+  }
+  send('user/message', { source: { kind: 'user' }, content: 'Please review the other two files.' })
+  assert.match(sections[0].text({ session }), /Interim narration/)
+  assert.match(sections[1].text({ session }), /Narration reminder/)
+})
+
+test('skipped children, unrelated events and empty lookups do not displace the parent', async () => {
+  const { ctx, sections, listeners } = fakeCtx()
+  apply(ctx, { subagents: 'skip' })
+  const session = { id: 'keep' }
+  const send = listeners.get('session/event')
+  send(session, { type: 'turn/start', data: { turn: 1 } })
+  send(session, { type: 'user/message', data: { content: 'Please review the files.' } })
+  send(session, { type: 'assistant/message', data: { step: 1, message: { content: [{ type: 'tool-call' }] } } })
+  const expected = sections[1].text({ session })
+  assert.match(expected, /a recent turn/)
+  for (let i = 0; i <= MAX_TRACKED_SESSIONS; i++) {
+    const child = { id: `child${i}`, header: { origin: 'subagent' } }
+    const enter = { kind: 'enter', messages: [] }
+    send(child, { type: 'turn/start', data: { turn: 1 } })
+    send(child, { type: 'user/message', data: { content: '检查文档' } })
+    assert.equal(await listeners.get('agent/pre-step')({ agent: { session: child }, turn: 1 }, async () => enter), enter)
+    send({ id: `noise${i}` }, { type: 'tool/result', data: {} })
+    sections[0].text({ session: { id: `unseen${i}` } })
+    sections[1].text({ session: { id: `unseen${i}` } })
+  }
+  assert.equal(sections[1].text({ session }), expected)
+})
+
 test('tracker state stays bounded across many sessions', () => {
   const tracker = createNarrationTracker()
   for (let index = 0; index <= MAX_TRACKED_SESSIONS + 9; index += 1) {
@@ -1205,6 +1298,55 @@ test('the meta route reports the installed and latest npm versions', async () =>
   } finally {
     globalThis.fetch = realFetch
   }
+})
+
+// The live benchmark is opt-in. Its scoring rules must also hold offline.
+test('benchmark scores the exact answer and never infers missing token usage', () => {
+  assert.ok(answerMatches(' ３９\n', '39'))
+  for (const answer of ['不是 39 箱，实际 30 箱', '139', '39箱', undefined]) {
+    assert.equal(answerMatches(answer, '39'), false)
+  }
+  const usage = { inputTokens: 3, outputTokens: 2, cacheReadTokens: 7, totalTokens: 12 }
+  assert.deepEqual(totals([usage, usage]), { total: 24, input: 6, output: 4, cacheRead: 14 })
+  assert.equal(totals([usage, undefined]).total, null)
+  assert.equal(totals([usage, { inputTokens: 1, outputTokens: 3 }]).cacheRead, null)
+  assert.equal(totals([]).total, null)
+})
+
+test('independent observer excludes filler and final answers and uses fixed task denominators', () => {
+  const tool = { type: 'tool-call' }
+  const text = text => ({ type: 'text', text })
+  for (const [words, expected] of [['好的！我继续。', false], ['OK，', false], ['……', false], ['好的，已核对金额', true]]) {
+    const probe = observeRun()
+    const t = createNarrationTracker()
+    const content = [text(words), tool]
+    probe.commit(content)
+    t.observe('a', { type: 'assistant/message', data: { message: { content } } })
+    assert.equal(probe.snapshot().opening, expected)
+    assert.equal(t.state('a').opened, expected)
+  }
+  const p = observeRun()
+  p.commit([{ type: 'reasoning' }, tool, text('late')])
+  p.commit([text('好的'), tool])
+  p.commit([text('核对金额。'), tool, tool])
+  p.commit([text('核对金额!'), tool])
+  p.commit([text('核对金额。')])
+  const recorded = p.snapshot()
+  assert.equal(recorded.opening, false)
+  assert.equal(recorded.calls, 5)
+  assert.equal(recorded.batches, 4)
+  assert.equal(recorded.longest, 2)
+  const report = summarise([
+    { ...recorded, id: 'multi', requiredCalls: 5, total: 12 },
+    { ...observeRun().snapshot(), id: 'skipped', requiredCalls: 3, total: null },
+    { ...observeRun().snapshot(), id: 'direct', requiredCalls: 0, total: 2 },
+  ])
+  assert.deepEqual(report.openings, [0, 2])
+  assert.deepEqual(report.repeats, [1, 2])
+  assert.deepEqual(report.consecutiveSilence, [1, 2])
+  assert.deepEqual(report.insufficientBatches, ['skipped'])
+  assert.deepEqual(report.callMismatches, ['skipped'])
+  assert.equal(report.totalTokens, null)
 })
 
 // --- runner ---------------------------------------------------------------

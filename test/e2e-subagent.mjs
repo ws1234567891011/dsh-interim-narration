@@ -174,10 +174,11 @@ if (!cli) {
   process.exit(0)
 }
 
-// Run the same real delegation with three different narration conditions. A
+// Run the same real delegation with different narration conditions. A
 // positive-only test cannot detect a reminder that fires on every tool call.
 for (const scenario of [
   { name: 'missed-opening', announcePlan: true, opening: '', escalate: true },
+  { name: 'ack-only', announcePlan: true, opening: 'OK!', escalate: true },
   { name: 'short-quiet', announcePlan: false, opening: '', escalate: false },
   { name: 'already-narrated', announcePlan: true, opening: 'Checking with a helper.', escalate: false },
 ]) {

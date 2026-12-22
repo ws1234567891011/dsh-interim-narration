@@ -84,6 +84,7 @@ const chatScope = {
 }
 
 const registered = {}
+let messages
 const commandRegistrations = []
 const commandUi = {
   register: (contribution) => {
@@ -113,6 +114,7 @@ const ctx = {
   locale: {
     bind: (ns) => (key, params) => `${ns}.${key}${params ? JSON.stringify(params) : ''}`,
     register: (ns, dict) => {
+      if (ns === 'interimNarration') messages = dict
       calls.push(['locale.register', ns, Object.keys(dict)])
       return () => {}
     },
@@ -235,6 +237,32 @@ assert.ok(tree.includes('previewTitle'), 'page must render the prompt preview bl
 assert.ok(tree.includes('previewMeta'), 'preview must show a size estimate')
 assert.ok(tree.includes('previewSteps'), 'preview must allow simulating silent tool steps')
 assert.ok(tree.includes('previewIdle'), 'show whether the simulated reminder would trigger')
+const simulation = findNodes(container, node => node.type === 'input' && node.props?.['aria-label']?.endsWith('previewSteps'))[0]
+assert.equal(simulation.props.max, 11, 'the largest short-task exemption must be crossable')
+assert.ok(simulation.props['aria-description']?.includes('previewThreshold'))
+// Exercise the existing settings component with read-only alternate snapshots.
+// Changing preview eligibility must not reset saved values or require a save.
+for (const lang of ['zh', 'en']) {
+  const t = key => messages[lang][key] ?? key
+  const controls = overrides => {
+    const value = { ...snapshot.value, ...overrides }
+    const scope = { getSnapshot: () => ({ ...snapshot, value }) }
+    const panel = rendered.type({ ...rendered.props, scope, t })
+    return key => findNodes(panel, n => n.type === 'input' && n.props?.['aria-label'] === t(key))[0].props
+  }
+  for (const off of ['enabled', 'reminder', 'enforce']) {
+    const input = controls({ [off]: false, escalateAfter: 4 })
+    assert.equal(input('enforce').disabled, off !== 'enforce')
+    assert.equal(input('escalateAfter').disabled, true)
+    assert.equal(input('escalateAfter').value, 4)
+    assert.equal(input('escalateAfter')['aria-description'], t(off === 'enforce' ? 'needsEnforcement' : 'needsReminder'))
+    assert.equal(input('previewSteps').disabled, true)
+  }
+  const active = controls({ announcePlan: false, minToolCalls: 10, escalateAfter: 4 })
+  assert.equal(active('escalateAfter').disabled, false)
+  assert.equal(active('previewSteps').disabled, false)
+  assert.match(active('previewSteps')['aria-description'], /10.*11/u)
+}
 assert.equal(findNodes(container, node => node.props?.['aria-pressed'] === true).length, 1)
 assert.ok(findNodes(container, node => ['input', 'select'].includes(node.type)).every(node => node.props['aria-label']))
 assert.ok(
@@ -273,6 +301,16 @@ const matrix = [
   { text: 'Only this line.', extra: 'And this tail.' },
   { extra: '整理成三条，不要用表格。' },
 ]
+for (const minToolCalls of [0, 2, 5, 10]) for (const announcePlan of [true, false]) for (const escalateAfter of [1, 5]) {
+  const raw = { minToolCalls, announcePlan, escalateAfter }
+  const first = Math.max(escalateAfter, announcePlan ? 1 : minToolCalls + 1)
+  assert.ok(first <= simulation.props.max)
+  for (const silentSteps of [first - 1, first]) {
+    const local = moduleExports.__preview(raw, { silentSteps })
+    assert.equal(local.reminder.includes('最近一轮出现过'), silentSteps === first)
+    assert.deepEqual(local, hostBuildPreview(hostResolveConfig(raw), { silentSteps }))
+  }
+}
 for (const raw of matrix) {
   for (const options of [{}, { silentSteps: 1 }, { silentSteps: 2 }, { silentSteps: 3 }, { language: 'en', silentSteps: 5 },
     { silentSteps: 1, missedOpening: false, toolCalls: 2 }, { silentSteps: 1, missedOpening: false, toolCalls: 4 }]) {

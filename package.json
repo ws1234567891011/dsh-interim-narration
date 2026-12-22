@@ -1,6 +1,6 @@
 {
   "name": "dsh-interim-narration",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "让 DeepSeek Harness 的 agent 每轮先讲理解与计划，并在工具调用之间用正文写过程叙述（边做边说）；在「设置 → 过程叙述」里可调档位、语言与开关，静默步骤会自动加压；兼容 DSH 0.2.x 与 0.3.x。",
   "type": "module",
   "main": "lib/index.js",
@@ -31,6 +31,7 @@
     "release:check": "node test/release-check.mjs",
     "test:e2e": "node test/e2e.mjs",
     "test:e2e:subagent": "node test/e2e-subagent.mjs",
+    "eval:ab": "node test/ab/run.mjs",
     "mock": "node test/mock-llm.mjs"
   },
   "engines": {

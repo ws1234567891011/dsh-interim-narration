@@ -24,7 +24,7 @@ Those paragraphs are process commentary for you, not the model's raw chain-of-th
 
 ![Plugin settings page](docs/images/settings-page.png)
 
-The page has five tabs: Basics, Prompt, Display, Interjections and Advanced. Prompt simulates silent steps with no opening and one call per step. This does not save settings. Auto previews in Chinese; install-time overrides appear only if the host exposes them.
+The page has five tabs: Basics, Prompt, Display, Interjections and Advanced. Prompt simulates 0–11 silent steps with no opening and one call per step. It shows when the first extra reminder is due. With the opening off and a short-task limit of 10, the next request after step 11 gets the reminder. This does not save settings. Auto previews in Chinese; install-time overrides appear only if the host exposes them.
 
 What the narration looks like in the chat (illustrative, colours follow your theme):
 
@@ -68,7 +68,9 @@ The fields you'll actually touch:
 | `escalateAfter` | 1 | How many silent steps before it gets sharper; 1 is the most eager |
 | `subagents` | inherit | Whether helper (subagent) sessions narrate too; "skip" keeps it on the main agent |
 
-By default, the assistant can say “I’ll compare the amounts in the two spreadsheets”, read both, then give the differences. It need not narrate each read. With the opening off, the same short task needs no progress notes. Three tools called in parallel count as three calls but just one silent step.
+By default, the assistant can say “I’ll compare the amounts in the two spreadsheets”, read both, then give the differences. It need not narrate each read. With the opening off, the same short task needs no progress notes.
+
+The plugin counts top-level calls recorded by DSH. Three calls in one step count as three calls but one batch. A single wrapper counts once, regardless of its internals. An opening must precede the first call; a bare acknowledgement such as “OK” doesn’t count. A standalone reply breaks a silent streak without being counted as tool progress. This heuristic cannot judge how useful a note is.
 
 `order`, `text`, `extra` and `logFile` are install-time options — edit `cordis.patch.yml` in your profile for those.
 
@@ -98,7 +100,7 @@ The plugin reuses rendered prompts in memory for the current configuration. It d
 - With unchanged settings and language, the main contract stays stable. Cache hits depend on the provider.
 - When a reminder is due, one fixed line is added for the rest of the turn. Each new turn starts fresh, even after cancellation.
 - `language: auto` locks onto the first user message with a detectable language per turn. When assembly precedes message admission, the first request can use the previous language (Chinese if none).
-- The host's own runtime snapshot (all English, `source.kind = runtime-context`) is not "something you said"; since 1.2.1 it is skipped, so a short message like `ok` no longer flips the turn into English.
+- A short follow-up like `ok` inherits the previous language. Runtime snapshots, child completion notices and agent messages relayed to the main session cannot select the language.
 - In our DSH 0.3.0-rc.4 test the reminder update was appended to history without changing the original system message. Other adapters can rebuild the system prompt instead.
 
 To maximise cache hits: pin the language, turn `enforce` off when you don't need the safety net, and avoid editing settings in the middle of a conversation.

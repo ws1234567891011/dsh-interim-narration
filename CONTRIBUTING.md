@@ -18,6 +18,20 @@ node test/client-smoke.mjs # 客户端 bundle：注册与渲染断言
 npm test
 ```
 
+## 可选：比较真实模型的叙述效果
+
+这项实验**会消耗模型额度**，不在 `npm test`、CI 或插件运行时执行。准备一份可信的、只配置模型路由的 DSH overlay，通过 `apiKeyEnv` 引用当地环境变量，不要把密钥、桌面 profile 或私人对话提交到仓库。使用 DSH 0.3.0-rc.4 的 headless 启动器（可用 `DSH_CLI` 指定可执行文件）。
+
+```bash
+npm run eval:ab -- --live /path/to/model-only.yml all
+```
+
+`paired`（默认）跑关闭与完整两组，`compact` 只跑精简，`all` 轮换三组顺序。每组 4 个独立会话：直接计算、单次查询、核对付款和库存追溯。每题限时 90 秒，超过 6 步中止。临时 profile 只开放查询虚构记录的工具；评测输出只含计数，不含对话或工具内容。DSH 会在临时目录写会话，脚本退出时清理。
+
+- `openings`：3 个预设工具任务中，首批工具前有非空、非常见应答正文的任务数。`consecutiveSilence`：2 个预设长任务中，至少连续两个工具批次没有这类正文的任务数。两个比率都按预设任务计算，检查 `callMismatches` 和 `insufficientBatches` 后再比较。
+- `repeats`：同题内忽略标点、空白、大小写后重复的进度段数 / 全部有效进度段数。分母为零时不可计算。它不评判语义和有用程度。单独的最终答案不算进度。
+- `answerMatches` 严格匹配指定格式的最终值，和调用数单独统计。`totalTokens` 只汇总宿主报出的步骤总量，缺失记 `null`，不重复累加缓存读取量。总量差异不是账单差额。
+
 ## 目录结构
 
 ```
