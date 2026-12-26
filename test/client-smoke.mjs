@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { buildPreview as hostBuildPreview, resolveConfig as hostResolveConfig } from '../lib/core.js'
+import { PROGRESS_KEY, progressProjection } from '../lib/progress.js'
 
 const clientPath = new URL('../lib/client.js', import.meta.url)
 const source = readFileSync(clientPath, 'utf8')
@@ -29,7 +30,7 @@ const react = {
   useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
   useEffect: () => {},
   useRef: (value) => ({ current: value }),
-  useSyncExternalStore: () => undefined,
+  useSyncExternalStore: (_subscribe, read) => read(),
 }
 const moduleExports = entry.factory((name) => {
   if (name === 'react') return react
@@ -46,6 +47,7 @@ const snapshot = {
   revision: 3,
   value: {
     enabled: true,
+    liveProgress: true,
     style: 'standard',
     contract: 'full',
     maxSentences: 0,
@@ -199,6 +201,7 @@ const container = rendered.type(rendered.props)
 assert.equal(container.type, 'div', 'settings component must render a container element')
 
 const tree = JSON.stringify(container)
+assert.ok(tree.includes('liveProgressHint'), 'the fallback should be discoverable in Basics')
 assert.ok(tree.includes('visibilityTitle') || tree.includes('sectionDisplay'), 'page must render the display block')
 assert.ok(tree.includes('tabBasic'), 'page must group the basics')
 assert.ok(tree.includes('tabPrompt'), 'page must group the opening and reminder toggles')
@@ -252,6 +255,8 @@ for (const lang of ['zh', 'en']) {
   }
   for (const off of ['enabled', 'reminder', 'enforce']) {
     const input = controls({ [off]: false, escalateAfter: 4 })
+    assert.equal(input('liveProgress').disabled, off === 'enabled')
+    assert.equal(input('liveProgress').checked, true, 'disabling narration keeps the preference')
     assert.equal(input('enforce').disabled, off !== 'enforce')
     assert.equal(input('escalateAfter').disabled, true)
     assert.equal(input('escalateAfter').value, 4)
@@ -497,8 +502,12 @@ const resetButtons = findNodes(
   container,
   (node) => node.type === 'button' && String(node.props?.title ?? '').endsWith('resetField'),
 )
-assert.ok(resetButtons.length >= 14, 'every editable field must offer a reset button')
-assert.equal(new Set(resetButtons.map(node => node.props['aria-label'])).size, 14)
+const fields = Object.keys(snapshot.value).sort()
+assert.equal(resetButtons.length, fields.length, 'every editable field must offer one reset button')
+assert.equal(new Set(resetButtons.map(node => node.props['aria-label'])).size, fields.length)
+assert.deepEqual(draftOps(editDraft(null, snapshot, 'liveProgress', false)), [
+  { op: 'set', path: ['liveProgress'], value: false },
+])
 await resetButtons[0].props.onClick()
 assert.ok(
   calls.some(([k, ops]) => k === 'mutate' && JSON.stringify(ops) === JSON.stringify([
@@ -513,7 +522,8 @@ const resetAllButton = findNodes(
 assert.ok(resetAllButton, 'reset-all button must exist')
 await resetAllButton.props.onClick()
 assert.ok(
-  calls.some(([k, ops]) => k === 'mutate' && Array.isArray(ops) && ops.length === 14 && ops.every((op) => op.op === 'unset')),
+  calls.some(([k, ops]) => k === 'mutate' && Array.isArray(ops) && ops.every(op => op.op === 'unset') &&
+    JSON.stringify(ops.map(op => op.path.join('.')).sort()) === JSON.stringify(fields)),
   'reset-all must unset all editable fields at once',
 )
 const subagentSelects = findNodes(
@@ -532,6 +542,7 @@ await pageResetButtons[0].props.onClick()
 assert.ok(
   calls.some(([k, ops]) => k === 'mutate' && JSON.stringify(ops) === JSON.stringify([
     { op: 'unset', path: ['enabled'] },
+    { op: 'unset', path: ['liveProgress'] },
     { op: 'unset', path: ['style'] },
     { op: 'unset', path: ['contract'] },
     { op: 'unset', path: ['maxSentences'] },
@@ -637,6 +648,140 @@ requests[5].reject(new Error('offline'))
 await failure
 assert.equal(notices.at(-1).kind, 'unavailable')
 control.close()
+
+// The same projection that runs in DSH supplies the dock contract. Exercise
+// the slot boundary, not just a second copy of its decision logic.
+{
+  const dock = registered['conversation.input.dock']
+  assert.equal(dock.options.id, 'interim-narration-progress')
+  const { key, progressVisible, progressLabels, hasLiveReply } = moduleExports.__progress
+  assert.equal(key, PROGRESS_KEY)
+  const s = { sessionId: 'main', running: true, openState: 'open', removed: false, subagent: null }
+  const cfg = value => ({ ...snapshot, value: { ...snapshot.value, ...value } })
+  const partial = blocks => ({ legacy: { partial: { turn: 1, step: 2, blocks } } })
+  assert.equal(hasLiveReply(partial([{ kind: 'reasoning' }, { kind: 'text', text: ' ' }])), false)
+  assert.equal(hasLiveReply(partial([{ kind: 'text', text: '已有回复' }])), true)
+  let state = progressProjection.init({})
+  const emit = (type, data) => {
+    state = progressProjection.apply(state, { type, time: 1234, data: { turn: 1, step: 1, ...data } })
+    return progressProjection.wire.view(state)
+  }
+  const props = {
+    session: s, sessionId: s.sessionId,
+    useProjection(name) { assert.equal(name, PROGRESS_KEY); return progressProjection.wire.view(state) },
+    useChat: selector => selector(partial([])),
+  }
+  function current(overrides = {}) {
+    const entry = dock.Component({ ...props, ...overrides })
+    const strip = entry && entry.type(entry.props)
+    return strip && strip.type(strip.props)
+  }
+  const tool = (id, name = 'read') => ({ type: 'tool-call', id, name, arguments: 'DO_NOT_RENDER' })
+  const note = { type: 'text', text: '已查到两份记录。' }
+  const msg = (step, ...content) => emit('assistant/message', { step, message: { content } })
+  emit('turn/start')
+  assert.equal(current(), null)
+  const row = msg(1, { type: 'text', text: 'OK!' }, tool('r1'), tool('r2'))
+  const visible = (changes = {}, batch = row) => progressVisible(s, cfg(changes), batch, false)
+  assert.equal(visible(), true, 'silent tool progress does not depend on prompting')
+  assert.equal(visible({ reminder: false, enforce: false }), true)
+  assert.equal(visible({ enabled: false }), false)
+  assert.equal(visible({ liveProgress: false }), false)
+  assert.equal(visible({ announcePlan: false, minToolCalls: 10 }), true)
+  assert.equal(visible({ announcePlan: false, minToolCalls: 1 }), true)
+  assert.equal(visible({}, { ...row, done: 3 }), false)
+  assert.equal(visible({}, { ...row, failed: 1 }), false)
+  assert.equal(visible({}, { ...row, total: NaN }), false)
+  assert.equal(progressVisible(s, { ...snapshot, status: 'loading' }, row, false), false)
+  const child = { ...s, subagent: { address: {} } }
+  assert.equal(progressVisible(child, cfg({ subagents: 'skip' }), row, false), false)
+  assert.equal(progressVisible(child, cfg({ subagents: 'inherit' }), row, false), true)
+  for (const override of [{ sessionId: 'other' }, { session: { ...s, running: false } },
+    { session: { ...s, removed: true } }, { session: { ...s, openState: 'error' } },
+    { useProjection: undefined }, { useChat: undefined }, { useProjection: () => undefined },
+    { useChat: select => select(partial([{ kind: 'text', text: '结果' }])) }]) {
+    assert.equal(current(override), null, 'missing data, stale sessions and live replies hide the strip')
+  }
+  assert.ok(current(), 'silent batch has a progress strip')
+  const one = emit('tool/result', { message: { toolCallId: 'r2', isError: true } })
+  const bar = findNodes(current(), n => n.type === 'progress')
+  assert.equal(bar.length, 1)
+  assert.equal(bar[0].props.value, 1)
+  assert.equal(bar[0].props.max, 2)
+  const mobile = current({ useMobile: () => true })
+  const announcement = findNodes(mobile, node => node.props?.role === 'status')
+  assert.equal(announcement.length, 1)
+  assert.match(JSON.stringify(announcement[0]), /actionRead.*progressCount.*progressFailed/)
+  assert.equal(findNodes(mobile, node => node.type === 'progress' || typeof node.type === 'function').length, 0,
+    'narrow view keeps the accessible counts, not the extra meter or timer')
+  const done = emit('tool/result', { message: { toolCallId: 'r1' } })
+  assert.equal(findNodes(current(), n => n.type === 'progress').length, 0)
+  for (const lang of ['zh', 'en']) {
+    const t = key => messages[lang][key]
+    const labels = progressLabels(t, one)
+    assert.match(labels.count, /1\/2/)
+    assert.match(labels.failed, /1/)
+    assert.equal(labels.waiting, '')
+    assert.ok(progressLabels(t, done).waiting)
+    assert.equal(progressLabels(t, { ...done, categories: ['DO_NOT_RENDER'] }).action, t('actionOther'))
+    const multi = progressLabels(t, { ...done, categories: ['read', 'find', 'command'] }).action
+    assert.ok(multi.includes(t('actionRead')) && multi.includes(t('actionFind')) && !multi.includes(t('actionCommand')))
+    assert.doesNotMatch(multi, /\{\w+\}|undefined/)
+    assert.doesNotMatch(JSON.stringify(labels), /DO_NOT_RENDER|\{\w+\}|undefined/)
+  }
+  msg(2, note, tool('r3'))
+  assert.equal(current(), null, 'the assistant has already reported this batch')
+  msg(3, tool('r4', 'DO_NOT_RENDER'))
+  assert.ok(current(), 'silence after an intervening note is a fresh batch')
+  assert.doesNotMatch(JSON.stringify(current()), /DO_NOT_RENDER/)
+  msg(4, note)
+  assert.equal(current(), null, 'answer clears before turn/end')
+  emit('turn/end')
+  assert.equal(current(), null)
+
+  // Exercise the real timer callbacks without a wall-clock wait. Cleanup must
+  // cancel both the first-paint grace period and the separate elapsed clock.
+  const clock = { now: Date.now, setTimeout, clearTimeout, setInterval, clearInterval }
+  const hooks = { useEffect: react.useEffect, useState: react.useState }
+  const pending = new Map()
+  let now = 50000, cleanup, nextValue
+  try {
+    Date.now = () => now
+    const schedule = (callback, ms) => { pending.set(ms, callback); return ms }
+    globalThis.setTimeout = globalThis.setInterval = schedule
+    globalThis.clearTimeout = globalThis.clearInterval = id => pending.delete(id)
+    react.useEffect = run => { cleanup = run() }
+    react.useState = init => [typeof init === 'function' ? init() : init, v => { nextValue = v }]
+    const start = now
+    const fresh = { ...row, startedAt: start }
+    const show = batch => current({ useProjection: () => batch })
+    assert.equal(show(fresh), null, 'do not flash the strip on quick calls')
+    assert.equal(pending.size, 1)
+    cleanup()
+    assert.equal(pending.size, 0, 'an answer arriving early cancels the reveal')
+    assert.ok(show({ ...fresh, done: 1, failed: 1 }), 'failures bypass the grace period')
+    cleanup()
+    assert.equal(show(fresh), null)
+    now += 500
+    pending.get(500)()
+    assert.equal(nextValue, true)
+    cleanup()
+    const elapsed = findNodes(show(fresh), n => typeof n.type === 'function')[0]
+    assert.equal(elapsed.type(elapsed.props), null, 'short batches have no elapsed label')
+    now += 10000
+    pending.get(5000)()
+    assert.equal(nextValue, 10)
+    cleanup()
+    const elapsedLabel = elapsed.type(elapsed.props)
+    assert.equal(elapsedLabel.props['aria-live'], 'off', 'timer must not repeatedly interrupt screen readers')
+    cleanup()
+    assert.equal(pending.size, 0, 'the elapsed clock stops on unmount')
+  } finally {
+    Date.now = clock.now
+    for (const key of ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']) globalThis[key] = clock[key]
+    Object.assign(react, hooks)
+  }
+}
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 assert.equal(moduleExports.__version, pkg.version, 'the client bundle must carry the package version')

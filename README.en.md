@@ -18,7 +18,13 @@ Three of them are scans — the text will need manual checking, so I'm setting t
   [edited a file]
 ```
 
-Those paragraphs are process commentary for you, not the model's raw chain-of-thought; the private reasoning stays in its own "thinking" block.
+Those paragraphs are progress notes for you, not the model's private reasoning.
+
+**What if the assistant just calls tools without saying anything?** Since 1.4.0 a temporary strip above the input can show, for example:
+
+> Tool activity · File reads, Search · Returned 2/3 · Errors: 1
+
+Two of three calls in this batch returned, one with an error. This is not a percentage of the whole task. A command returning does not mean the tests passed. Once all calls return, the strip says “Waiting for the assistant”. It goes away when the assistant replies or the turn stops. It never inserts a chat message.
 
 ## Screenshots
 
@@ -57,7 +63,8 @@ The fields you'll actually touch:
 
 | Field | Default | What it does |
 | --- | --- | --- |
-| `enabled` | on | Turning it off empties the prompt section; the plugin stays mounted |
+| `enabled` | on | Turn off both the narration instructions and the live strip |
+| `liveProgress` | on | Basics → Show tool progress when the assistant is quiet. Turning it off leaves written narration intact |
 | `style` | standard | Progress note limit: concise 2 / standard 3 / verbose 5 sentences |
 | `contract` | full | Compact keeps the same cadence with fewer explanations and examples |
 | `maxSentences` | 0 | 0 follows the preset; 1–10 is a cap, not a target. A cap of one includes the opening |
@@ -81,11 +88,11 @@ The Display tab offers two presets that apply immediately:
 
 The "Replies kept after collapse" setting is what DSH 0.2.2 added: *All replies* keeps the narration paragraphs between tool calls in the transcript, while *Final answer only* leaves just the answer once a turn folds. Both buttons write only when you click them, and never touch your settings on their own.
 
-## Why can't I see it sometimes
+## Why can't I see it sometimes?
 
 1. **The chat folded it.** The default compact/standard modes collapse finished turns into "done, took 3m · 9 tool calls". Click that row, or use the button above.
-2. **It actually didn't narrate.** Models forget when they get busy. The plugin puts a short reminder at the end of the system prompt, and sharpens it after silent steps (`enforce`, `escalateAfter`).
-3. **You want to spend fewer tokens.** Switch `contract` to compact or lower `style`.
+2. **The model didn't write a note.** Instructions cannot force a model to narrate. Tool progress works independently of the reminder. It starts only after DSH records a tool batch; it does not guess what the assistant will do next.
+3. **There is no strip.** Batches with a note, direct answers and skipped subagents do not show one. A brief delay (about half a second, except for errors) prevents flicker. The short-task setting only affects written notes. Check both switches under Basics and save. Refresh the page if the interface and host versions differ after an upgrade.
 
 ## What it actually changes
 
@@ -137,7 +144,8 @@ Since 1.0.0 this project follows semantic versioning: within 1.x no existing opt
 
 ## Compatibility
 
-- Supported DSH range: `>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2`. This version was tested end to end on 0.3.0-rc.4, with both parent and subagent requests.
+- Supported DSH range: `>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2`. Parent and subagent requests and progress projections were tested on 0.3.0-rc.5.
+- Live progress requires `sessionProjections`, `conversation.input.dock` and the associated session hooks. Older hosts without these features keep written narration. There is no strip in the CLI.
 - Needs the host `systemPrompt` service. The settings page needs the settings services (`configForms` + `plugins.row.config`). The `/narration` command needs `commandUi` and is skipped when absent.
 - Without the `session/event` stream, silent-step escalation and automatic language follow degrade to static behaviour; everything else still works.
 

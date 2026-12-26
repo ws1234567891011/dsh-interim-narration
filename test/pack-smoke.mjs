@@ -28,6 +28,7 @@ for (const required of [
   'package.json',
   'lib/index.js',
   'lib/core.js',
+  'lib/progress.js',
   'lib/client.js',
   'lib/fold-patch.js',
   'lib/fold-patch-cli.mjs',

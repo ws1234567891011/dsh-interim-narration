@@ -1,6 +1,6 @@
 # 贡献指南 / Contributing
 
-感谢你愿意改进 `dsh-interim-narration`。这个项目刻意保持很小：**一个提示词契约 + 一个可选的应用内配置页**，没有第三方运行时依赖、没有构建步骤。
+感谢你愿意改进 `dsh-interim-narration`。插件包含提示词、工具进度和应用内配置页，没有额外的第三方运行时依赖，也没有构建步骤。
 
 ## 开发环境
 
@@ -36,8 +36,9 @@ npm run eval:ab -- --live /path/to/model-only.yml all
 
 ```
 lib/core.js   纯逻辑 + 挂载（只 import Node 内置模块，可独立测试）
+lib/progress.js  会话投影和正文判定；不要把工具参数、结果或消息原文传给进度条
 lib/index.js  schemastery Config（volatile 可编辑字段）与公共导出
-lib/client.js 手写 Web bundle（window.__ModuleLoader__.load）注册配置页
+lib/client.js 手写 Web bundle（window.__ModuleLoader__.load）注册配置页和临时进度条
 test/         host / client 测试，以及 mock LLM 端到端脚本
 ```
 

@@ -4,6 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
+| 1.4.x | ✅ |
 | 1.3.x | ✅ |
 | 1.2.x | ✅ |
 | 1.1.x | ✅ |
@@ -21,7 +22,12 @@ form. You can expect an initial reply within a few days.
   `/narration` command. It does not register model tools. The optional fold patch can run a local helper.
 - It **reads the user messages of the session it is attached to** to choose the prompt language
   (`language: auto`) and to count silent tool steps. Host-injected `runtime-context` messages are
-  ignored so far as the language decision is concerned. Nothing it reads is stored on disk.
+  ignored so far as the language decision is concerned. The language tracker does not retain message text.
+- The optional progress strip uses a **read-only session projection**. DSH can checkpoint its counters,
+  timestamps, predefined category codes, narration flag and pending call IDs. Only summary fields for the
+  current batch reach the strip, not IDs, raw tool names, arguments, output, paths or message text. The
+  projection is excluded from session list summaries. Switching the strip off hides it; it does not
+  disable the host's own event log or checkpointing. No additional model requests are made.
 - The enforcement state machine subscribes to `session/event` **read-only**; it keeps an in-memory
   per-session counter (bounded to 200 sessions, LRU) and never writes to the session.
 - Debug logging writes a local file (default `~/.dsh/dsh-interim-narration.log`) containing the

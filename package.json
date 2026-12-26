@@ -1,7 +1,7 @@
 {
   "name": "dsh-interim-narration",
-  "version": "1.3.2",
-  "description": "让 DeepSeek Harness 的 agent 每轮先讲理解与计划，并在工具调用之间用正文写过程叙述（边做边说）；在「设置 → 过程叙述」里可调档位、语言与开关，静默步骤会自动加压；兼容 DSH 0.2.x 与 0.3.x。",
+  "version": "1.4.0",
+  "description": "让 DeepSeek Harness 的助手在使用工具时说明进展。模型没写说明时，输入框上方显示实际工具进度，回答结束自动消失。",
   "type": "module",
   "main": "lib/index.js",
   "exports": {

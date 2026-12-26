@@ -39,6 +39,7 @@ const emptyValue = empty.value ?? {}
 
 const VOLATILE_FIELDS = [
   'enabled',
+  'liveProgress',
   'style',
   'contract',
   'maxSentences',
@@ -59,7 +60,9 @@ for (const field of VOLATILE_FIELDS) {
 }
 
 // A saved value flows through the same schema the settings page writes with.
-const saved = standard.validate({ style: 'verbose', maxSentences: 4 }).value
+const saved = standard.validate({ style: 'verbose', maxSentences: 4, liveProgress: false }).value
+assert.equal(emptyValue.liveProgress.get(), true)
+assert.equal(saved.liveProgress.get(), false)
 assert.equal(saved.style.get(), 'verbose')
 assert.equal(saved.maxSentences.get(), 4)
 

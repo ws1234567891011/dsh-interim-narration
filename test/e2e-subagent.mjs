@@ -1,8 +1,9 @@
 // End-to-end test for the subagent narration switch: boots a temporary
 // headless DSH profile against an in-process mock LLM, has the parent agent
 // call the `subagent` tool, and asserts that the child request carries no
-// narration section while the parent request still does. Skips cleanly when
-// no DSH launcher is available (for example on GitHub-hosted CI).
+// narration section while the parent request still does. A separate probe
+// verifies the parent wire projection independently of the prompt policy.
+// Skips cleanly when no DSH launcher is available unless explicitly required.
 import http from 'node:http'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -11,6 +12,15 @@ import { spawn, spawnSync } from 'node:child_process'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const PROFILE_PREFIX = 'e2e-subagent'
+
+function isolatedEnv(tmp) {
+  // Never inherit the invoking desktop's profile, session or temp overrides.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DSH_.*|TEMP|TMP|TMPDIR)$/i.test(key)))
+  return {
+    ...env, DSH_HOME: path.join(tmp, 'home'), DSH_TELEMETRY_DISABLED: '1',
+    TEMP: tmp, TMP: tmp, TMPDIR: tmp,
+  }
+}
 
 function findCli() {
   if (process.env.DSH_CLI) return process.env.DSH_CLI
@@ -24,30 +34,44 @@ function findCli() {
   }
   const command = process.platform === 'win32' ? 'cmd.exe' : 'dsh'
   const args = process.platform === 'win32' ? ['/c', 'dsh', '--version'] : ['--version']
-  const probe = spawnSync(command, args, { encoding: 'utf8', timeout: 30000 })
-  if (probe.status === 0 && /^\d+\.\d+/.test(String(probe.stdout ?? '').trim())) return 'dsh'
-  return null
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-narration-version-'))
+  try {
+    const probe = spawnSync(command, args, { cwd: tmp, env: isolatedEnv(tmp), encoding: 'utf8', timeout: 30000 })
+    if (probe.status === 0 && /^\d+\.\d+/.test(String(probe.stdout ?? '').trim())) return 'dsh'
+    return null
+  } finally {
+    removeDir(tmp)
+  }
 }
 
 function runCli(cli, args, options = {}) {
   const quote = (value) => (/[\s"]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value)
   const base = {
     cwd: options.cwd,
-    env: { ...process.env, ...(options.env ?? {}) },
+    env: options.env,
+    stdio: ['ignore', 'pipe', 'ignore'],
   }
   const command = process.platform === 'win32' ? `${quote(cli)} ${args.map(quote).join(' ')}` : cli
   const launch = process.platform === 'win32' ? { ...base, shell: true } : base
   const timeout = options.timeout ?? 240000
   return new Promise((resolve) => {
     const child = spawn(command, process.platform === 'win32' ? [] : args, launch)
-    const stdout = []
-    const stderr = []
-    child.stdout.on('data', (chunk) => stdout.push(chunk.toString()))
-    child.stderr.on('data', (chunk) => stderr.push(chunk.toString()))
+    // Don't retain config dumps or echo CLI transcripts on failure.
+    const marker = 'PARENT-OK'
+    let suffix = '', sawAnswer = false
+    child.stdout.setEncoding('utf8').on('data', chunk => {
+      const text = suffix + chunk
+      sawAnswer ||= text.includes(marker)
+      suffix = text.slice(1 - marker.length)
+    })
     const timer = setTimeout(() => child.kill(), timeout)
+    child.on('error', () => {
+      clearTimeout(timer)
+      resolve({ status: 'spawn error' })
+    })
     child.on('close', (status) => {
       clearTimeout(timer)
-      resolve({ status, stdout: stdout.join(''), stderr: stderr.join('') })
+      resolve({ status, sawAnswer })
     })
   })
 }
@@ -81,6 +105,28 @@ function isTask(body, task) {
     message.role === 'user' && JSON.stringify(message.content)?.includes(task)))
 }
 
+// Check the original request at the boundary, then discard all message text,
+// tool arguments and results. Even trace mode only gets assertion facts.
+function requestFacts(body, opening) {
+  const parent = isTask(body, parentTask)
+  const child = isTask(body, childTask)
+  if (!parent && !child) return { parent, child }
+  const system = systemTextOf(body)
+  const instructions = instructionTexts(body)
+  return {
+    parent, child,
+    hasContract: instructions.some(text => text.includes('## 过程叙述')),
+    hasWarning: instructions.some(text => text.includes('最近一轮出现过')),
+    escalated: instructions.some(text => text.includes('## 过程叙述提醒') && text.includes('最近一轮出现过')),
+    bothSections: system.includes('## 过程叙述（') && system.includes('## 过程叙述提醒'),
+    announcePlan: system.includes('调用第一个工具之前'),
+    sentenceCap: system.includes('用 1 句正文交代新进展'),
+    finalGuidance: system.includes('不再重复过程'),
+    toolReturned: body.messages.some(m => m.role === 'tool' && m.tool_call_id === 'call_probe_1'),
+    openingSent: body.messages.some(m => m.role === 'assistant' && JSON.stringify(m.content)?.includes(opening)),
+  }
+}
+
 /** Start an OpenAI-compatible mock that lets the parent call the subagent tool. */
 async function startMock(opening) {
   const requests = []
@@ -105,10 +151,11 @@ async function startMock(opening) {
     } catch {
       body = null
     }
-    requests.push({ path: url.pathname, body })
+    const facts = requestFacts(body, opening)
+    requests.push(facts)
     const created = Math.floor(Date.now() / 1000)
     const base = { id: `chatcmpl-mock-${requests.length}`, object: 'chat.completion.chunk', created, model: body?.model ?? 'mock-model' }
-    const parent = isTask(body, parentTask)
+    const { parent } = facts
     if (parent) parentRequests += 1
     const wantsToolCall = parent && parentRequests === 1
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
@@ -167,6 +214,16 @@ function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
 
+function assertProgress(reportFile, narrated) {
+  assert(fs.existsSync(reportFile), 'the projection probe never observed a parent event')
+  const phases = fs.readFileSync(reportFile, 'utf8').trim().split('\n')
+  const note = narrated ? 'narrated' : 'quiet'
+  // A later child-completion notification can cause another text-only answer.
+  // Require the delegation in the first turn, and explicit clearing thereafter.
+  const timeline = new RegExp(`^start batch:${note} result:${note} final( final)* end( start final( final)* end)*$`)
+  assert(timeline.test(phases.join(' ')), `unexpected parent projection sequence: ${phases.join(' ')}`)
+}
+
 const cli = findCli()
 if (!cli) {
   if (process.env.DSH_E2E_REQUIRED === '1') throw new Error('Required DSH launcher not found')
@@ -177,33 +234,43 @@ if (!cli) {
 // Run the same real delegation with different narration conditions. A
 // positive-only test cannot detect a reminder that fires on every tool call.
 for (const scenario of [
-  { name: 'missed-opening', announcePlan: true, opening: '', escalate: true },
-  { name: 'ack-only', announcePlan: true, opening: 'OK!', escalate: true },
-  { name: 'short-quiet', announcePlan: false, opening: '', escalate: false },
-  { name: 'already-narrated', announcePlan: true, opening: 'Checking with a helper.', escalate: false },
+  { name: 'missed-opening', announcePlan: true, opening: '', escalate: true, narrated: false },
+  { name: 'ack-only', announcePlan: true, opening: 'OK!', escalate: true, narrated: false },
+  { name: 'short-quiet', announcePlan: false, opening: '', escalate: false, narrated: false },
+  { name: 'already-narrated', announcePlan: true, opening: 'Checking with a helper.', escalate: false, narrated: true },
 ]) {
   const started = Date.now()
   const profile = `${PROFILE_PREFIX}-${Date.now().toString(36)}`
-  const dshHome = process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh')
-  const profileDir = path.join(dshHome, 'profiles', profile)
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-narration-subagent-'))
+  const env = isolatedEnv(tmp)
+  const profileDir = path.join(env.DSH_HOME, 'profiles', profile)
   const logFile = path.join(tmp, 'narration.log')
+  const reportFile = path.join(tmp, 'projection.log')
   const overlay = path.join(tmp, 'overlay.yml')
-  const mock = await startMock(scenario.opening)
+  let mock
 
   try {
+    mock = await startMock(scenario.opening)
     console.log(`e2e-subagent: ${scenario.name} profile=${profile} mock=http://127.0.0.1:${mock.port}`)
 
     const created = await runCli(cli, ['--profile', profile, '--from-default-profile', 'headless', '--dump-config'], {
       cwd: tmp,
+      env,
       timeout: 120000,
     })
-    assert(created.status === 0, `profile creation failed: ${created.stderr || created.stdout}`)
+    assert(created.status === 0, `profile creation failed (exit ${created.status})`)
     assert(fs.existsSync(path.join(profileDir, 'package.json')), 'profile package.json missing')
 
     const pluginDest = path.join(profileDir, 'node_modules', 'dsh-interim-narration')
     fs.cpSync(path.join(ROOT, 'lib'), path.join(pluginDest, 'lib'), { recursive: true })
     for (const file of ['package.json', 'cordis.patch.yml']) fs.copyFileSync(path.join(ROOT, file), path.join(pluginDest, file))
+
+    const probe = path.join(profileDir, 'node_modules', 'narration-progress-probe')
+    fs.mkdirSync(probe)
+    fs.copyFileSync(path.join(import.meta.dirname, 'projection-probe.mjs'), path.join(probe, 'index.mjs'))
+    fs.writeFileSync(path.join(probe, 'package.json'), JSON.stringify({
+      name: 'narration-progress-probe', private: true, type: 'module', main: 'index.mjs',
+    }))
 
     const yaml = [
       '- id: llm-pi-ai',
@@ -231,73 +298,63 @@ for (const scenario of [
       '        contract: compact',
       '        subagents: skip',
       '        debug: true',
-      `        logFile: ${logFile.replace(/\\/g, '/')}`,
+      `        logFile: ${JSON.stringify(logFile)}`,
+      '    - id: narration-progress-probe',
+      '      name: narration-progress-probe',
+      '      config:',
+      `        reportFile: ${JSON.stringify(reportFile)}`,
     ].join('\n')
     fs.writeFileSync(overlay, `${yaml}\n`)
 
     const task = await runCli(cli, ['--profile', profile, '--patch', overlay, parentTask], {
       cwd: tmp,
-      env: { MOCK_API_KEY: 'mock-key', DSH_PERMISSION_MODE: 'danger-full-access' },
+      env: { ...env, MOCK_API_KEY: 'mock-key', DSH_PERMISSION_MODE: 'danger-full-access' },
     })
-    assert(task.status === 0, `headless task failed (exit ${task.status}): ${(task.stderr || task.stdout || '').slice(-800)}`)
-    assert(String(task.stdout ?? '').includes('PARENT-OK'), `task output did not contain PARENT-OK: ${String(task.stdout ?? '').slice(-400)}`)
+    assert(task.status === 0, `headless task failed (exit ${task.status})`)
+    assert(task.sawAnswer, 'task output did not contain PARENT-OK')
 
-    const childRequests = mock.requests.filter(({ body }) => isTask(body, childTask))
-    const parentRequests = mock.requests.filter(({ body }) => isTask(body, parentTask))
+    const childRequests = mock.requests.filter(request => request.child)
+    const parentRequests = mock.requests.filter(request => request.parent)
     if (process.env.DSH_E2E_TRACE === '1') {
-      for (const { body } of mock.requests) {
-        const who = isTask(body, parentTask) ? 'parent' : isTask(body, childTask) ? 'child' : 'aux'
-        console.log(who, body.messages.map(m => {
-          const text = JSON.stringify(m.content ?? '')
-          return [m.role, text.length, text.includes('## 过程叙述提醒') ? 'reminder' : '',
-            text.includes('最近一轮出现过') ? 'escalation' : '', m.tool_calls?.length ?? ''].filter(Boolean).join(':')
-        }).join(' '))
-      }
+      for (const facts of mock.requests) console.log(facts)
       console.log('escalated assemblies:', fs.readFileSync(logFile, 'utf8').split('\n').filter(l => l.includes('reminder-escalated')).length)
     }
     assert(childRequests.length >= 1, 'the mock never received a child (subagent) chat request')
     assert(parentRequests.length >= 2, 'the parent request never continued after the tool call')
     for (const entry of childRequests) {
-      const text = instructionTexts(entry.body).join('\n')
-      assert(!text.includes('## 过程叙述'), 'subagent request still carries the narration contract')
-      assert(!text.includes('最近一轮出现过'), 'subagent request still carries the escalation')
+      assert(!entry.hasContract, 'subagent request still carries the narration contract')
+      assert(!entry.hasWarning, 'subagent request still carries the escalation')
     }
-    assert(
-      parentRequests.every(({ body }) => systemTextOf(body).includes('## 过程叙述（') && systemTextOf(body).includes('## 过程叙述提醒')),
-      'parent requests must keep both narration sections',
-    )
+    assert(parentRequests.every(entry => entry.bothSections), 'parent requests must keep both narration sections')
 
-    const hasEscalation = ({ body }) => instructionTexts(body).some(text =>
-      text.includes('## 过程叙述提醒') && text.includes('最近一轮出现过'))
-    assert(!hasEscalation(parentRequests[0]), 'no initial escalation')
-    const initial = systemTextOf(parentRequests[0].body)
-    assert(initial.includes('调用第一个工具之前') === scenario.announcePlan, 'host ignored opening switch')
-    assert(initial.includes('用 1 句正文交代新进展'), 'host ignored the one-sentence cap')
-    assert(initial.includes('不再重复过程'), 'missing standalone final-answer guidance')
-    assert(parentRequests[1].body.messages.some(message => message.role === 'tool' && message.tool_call_id === 'call_probe_1'),
-      'the second parent request must follow the probe tool result')
+    const [initial, after] = parentRequests
+    assert(!initial.escalated, 'no initial escalation')
+    assert(initial.announcePlan === scenario.announcePlan, 'host ignored opening switch')
+    assert(initial.sentenceCap, 'host ignored the one-sentence cap')
+    assert(initial.finalGuidance, 'missing standalone final-answer guidance')
+    assert(after.toolReturned, 'the second parent request must follow the probe tool result')
     if (scenario.opening) {
-      assert(parentRequests[1].body.messages.some(m => m.role === 'assistant' && JSON.stringify(m.content)?.includes(scenario.opening)),
-        'the scripted progress note must reach the next request as assistant text')
+      assert(after.openingSent, 'the scripted progress note must reach the next request as assistant text')
     }
-    assert(hasEscalation(parentRequests[1]) === scenario.escalate, `unexpected reminder after delegation: ${scenario.name}`)
-    if (!scenario.escalate) assert(!parentRequests.some(hasEscalation), 'unexpected late reminder')
+    assert(after.escalated === scenario.escalate, `unexpected reminder after delegation: ${scenario.name}`)
+    if (!scenario.escalate) assert(!parentRequests.some(entry => entry.escalated), 'unexpected late reminder')
 
+    assertProgress(reportFile, scenario.narrated)
     assert(fs.existsSync(logFile), 'debug log was not written')
     const logText = fs.readFileSync(logFile, 'utf8')
     assert(/mounted order=\d+.*subagents=skip/.test(logText), 'debug log does not show subagents=skip')
 
     console.log(
       `e2e-subagent: PASS (${((Date.now() - started) / 1000).toFixed(1)}s) ` +
-        `parentRequests=${parentRequests.length} childRequests=${childRequests.length} requests=${mock.requests.length}`,
+        `parentRequests=${parentRequests.length} childRequests=${childRequests.length} requests=${mock.requests.length} ` +
+        `projection=delegate:0→1→clear narrated=${scenario.narrated}`,
     )
   } catch (error) {
     console.error(`e2e-subagent: FAIL - ${error instanceof Error ? error.message : String(error)}`)
     process.exitCode = 1
     break
   } finally {
-    await mock.close()
-    removeDir(profileDir)
+    await mock?.close()
     removeDir(tmp)
   }
 }

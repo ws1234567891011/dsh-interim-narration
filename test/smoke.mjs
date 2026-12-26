@@ -13,6 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { answerMatches, observeRun, summarise, totals } from './ab/metrics.mjs'
+import { progressProjection as progress, inspectStep } from '../lib/progress.js'
 import {
   apply,
   inject,
@@ -618,6 +619,7 @@ test('extra is appended to the built-in wording too', () => {
 test('resolveConfig fills defaults', () => {
   assert.deepEqual(resolveConfig(undefined), {
     enabled: true,
+    liveProgress: true,
     order: DEFAULT_ORDER,
     style: DEFAULT_STYLE,
     contract: DEFAULT_CONTRACT,
@@ -680,6 +682,7 @@ test('resolveConfig rejects bad values', () => {
   const bad = [
     [[], /config must be a mapping\/object/],
     [{ enabled: 'yes' }, /config\.enabled/],
+    [{ liveProgress: 'yes' }, /config\.liveProgress/],
     [{ order: Number.NaN }, /config\.order/],
     [{ order: Infinity }, /config\.order/],
     [{ style: 'fancy' }, /config\.style/],
@@ -1196,6 +1199,7 @@ test('the fold-patch route is registered when webServer is available', () => {
   const registrations = []
   const { ctx } = fakeCtx()
   ctx.inject = (services, callback) => {
+    if (services[0] === 'sessionProjections') return
     assert.deepEqual(services, ['webServer'])
     callback({
       effect: (fn) => fn(),
@@ -1347,6 +1351,121 @@ test('independent observer excludes filler and final answers and uses fixed task
   assert.deepEqual(report.insufficientBatches, ['skipped'])
   assert.deepEqual(report.callMismatches, ['skipped'])
   assert.equal(report.totalTokens, null)
+})
+
+// --- session projection (independent from prompt policy) -------------------
+
+const call = (id, name = 'read') => ({ type: 'tool-call', id, name, arguments: 'private arguments' })
+const progressEvent = (type, data, seq = 0) => ({ type, seq, time: 1000 + seq, data: { turn: 1, step: 1, ...data } })
+const batchEvent = (content, data = {}, seq) => progressEvent('assistant/message', { message: { content }, ...data }, seq)
+const resultEvent = (id, data = {}) => progressEvent('tool/result', { message: { toolCallId: id }, ...data })
+const startProgress = () => progress.apply(progress.init({}), progressEvent('turn/start'))
+const viewOf = state => progress.wire.viewSchema.parse(progress.wire.view(progress.stateSchema.parse(state)))
+
+test('progress registers on the optional projection service without altering prompt output', async () => {
+  const { ctx } = fakeCtx()
+  let registration, installed
+  ctx.inject = ([key], fn) => {
+    if (key === 'sessionProjections') registration = fn({ sessionProjections: { async register(def) { installed = def } } })
+  }
+  apply(ctx, {})
+  await registration
+  assert.equal(installed, progress)
+  assert.equal(installed.wire.summary, false)
+  assert.equal(viewOf(progress.init({})), null)
+  assert.deepEqual(buildPreview(resolveConfig({ liveProgress: false })), buildPreview(resolveConfig({})))
+})
+
+test('parallel results are matched once by call id and step, not by completion order', () => {
+  const begin = batchEvent([call('a'), call('b'), call('c', 'grep')])
+  const first = progress.apply(startProgress(), begin)
+  const initial = viewOf(first)
+  assert.deepEqual(initial, { turn: 1, step: 1, categories: ['read', 'find'], total: 3, done: 0, failed: 0,
+    narrated: false, turnTotal: 3, startedAt: 1000 })
+  assert.equal(progress.apply(first, begin), first)
+  const second = progress.apply(first, resultEvent('b', { error: { code: 'FAILED' } }))
+  assert.equal(viewOf(first), initial)
+  assert.equal(initial.done, 0, 'the previous snapshot must stay unchanged')
+  assert.deepEqual(viewOf(second), { ...initial, done: 1, failed: 1 })
+  for (const ignored of [resultEvent('b'), resultEvent('foreign'), resultEvent('a', { turn: 2 }),
+    resultEvent('a', { step: 2 }), progressEvent('tool/call', { callId: 'a' }), progressEvent('user/message')]) {
+    assert.equal(progress.apply(second, ignored), second, 'unrelated events keep object identity')
+  }
+  const third = progress.apply(second, resultEvent('c', { message: { source: { callId: 'c' }, isError: true } }))
+  const last = progress.apply(third, resultEvent('a'))
+  assert.deepEqual(viewOf(last), { ...initial, done: 3, failed: 2 })
+  assert.equal(progress.apply(last, progressEvent('step/end')), last, 'keep results during the next model wait')
+  const next = progress.apply(last, batchEvent([call('a', 'pwsh')], { step: 2 }))
+  assert.equal(viewOf(next).turnTotal, 4)
+  assert.equal(viewOf(next).done, 0)
+  assert.equal(progress.apply(next, resultEvent('a')), next, 'a delayed result cannot settle the next batch')
+})
+
+test('progress stays private, validates checkpoints, and can resume mid-batch', () => {
+  const first = progress.apply(startProgress(), batchEvent([
+    { type: 'reasoning', get text() { throw new Error('must not inspect reasoning') } },
+    { type: 'text', text: 'OK!' }, call('private-id', 'private-name'), call('r1'), call('r2', 'web_fetch'),
+  ]))
+  const prefix = progress.apply(first, resultEvent('r1'))
+  const view = viewOf(prefix)
+  assert.equal(view.narrated, false)
+  assert.deepEqual(view.categories, ['read', 'web', 'other'])
+  assert.doesNotMatch(JSON.stringify(view), /private|OK!|web_fetch/)
+  assert.doesNotMatch(JSON.stringify(prefix), /private-name|private arguments|OK!/)
+  const restored = progress.stateSchema.parse(JSON.parse(JSON.stringify(prefix)))
+  const suffix = [resultEvent('private-id'), resultEvent('r2')]
+  assert.deepEqual(suffix.reduce(progress.apply, restored), suffix.reduce(progress.apply, prefix))
+  for (const bad of [{ ...view, done: 4 }, { ...view, categories: ['private-name'] },
+    { ...view, failed: 2 }, { ...view, categories: ['read', 'read'] }, { ...view, text: 'private' }]) {
+    assert.throws(() => progress.wire.viewSchema.parse(bad))
+  }
+  for (const bad of [{ ...prefix, pending: ['r1', 'r1'] }, { ...prefix, step: 2 }, { ...prefix, pending: [] }]) {
+    assert.throws(() => progress.stateSchema.parse(bad))
+  }
+})
+
+test('progress cannot leak into a fork, another session, or a later turn', () => {
+  const parent = progress.apply(startProgress(), batchEvent([call('r')]))
+  const other = startProgress()
+  let fork = progress.init({ origin: 'subagent' }, 3)
+  for (const event of [progressEvent('turn/start', {}, 0), batchEvent([call('r')], {}, 1), resultEvent('r')]) {
+    assert.equal(progress.apply(fork, event), fork)
+  }
+  assert.equal(viewOf(fork), null)
+  fork = progress.apply(fork, progressEvent('turn/start', { turn: 2 }, 3))
+  fork = progress.apply(fork, batchEvent([call('r', 'subagent')], { turn: 2 }, 4))
+  assert.deepEqual(viewOf(fork).categories, ['delegate'])
+  assert.deepEqual(viewOf(parent).categories, ['read'])
+  assert.equal(viewOf(other), null)
+  assert.equal(viewOf(progress.apply(parent, progressEvent('turn/start', { turn: 2 }))), null)
+  assert.equal(progress.apply(parent, progressEvent('turn/start')), parent)
+})
+
+test('end, cancel, interrupted outputs, and incomplete results clear a stale strip', () => {
+  const pending = progress.apply(startProgress(), batchEvent([call('a')]))
+  for (const reason of ['completed', 'error', 'aborted', 'interrupted', 'blocked', 'max-tokens', 'forked']) {
+    const ended = progress.apply(pending, progressEvent('turn/end', { reason: { kind: reason } }))
+    assert.equal(viewOf(ended), null)
+    assert.deepEqual(ended.pending, [])
+    assert.equal(progress.apply(ended, resultEvent('a')), ended)
+  }
+  for (const event of [progressEvent('step/end'), batchEvent([], { step: 2, interrupted: true }),
+    batchEvent([{ type: 'text', text: 'Answer' }], { step: 2 }), batchEvent([call('')], { step: 2 }),
+    batchEvent([call('r'), call('r')], { step: 2 }), progressEvent('assistant/attempt', { step: 2 })]) {
+    assert.equal(viewOf(progress.apply(pending, event)), null)
+  }
+  const retry = progress.apply(pending, progressEvent('assistant/attempt', { step: 2 }))
+  assert.equal(viewOf(progress.apply(retry, batchEvent([call('b')], { step: 2 }))).turnTotal, 2)
+})
+
+test('late visible prose suppresses the dock but never counts as an opening', () => {
+  const late = batchEvent([call('a'), { type: 'text', text: '已查到结果。' }])
+  assert.equal(inspectStep(late.data.message).hasNote, false)
+  const state = progress.apply(startProgress(), late)
+  assert.equal(viewOf(state).narrated, true)
+  const next = progress.apply(state, batchEvent([call('b')], { step: 2 }))
+  assert.equal(viewOf(next).narrated, false)
+  assert.equal(viewOf(next).turnTotal, 2)
 })
 
 // --- runner ---------------------------------------------------------------
