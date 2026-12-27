@@ -84,13 +84,13 @@ jobs:
       - name: Client bundle tests
         run: node test/client-smoke.mjs
 
-      - name: Package manifest tests
-        run: node test/pack-smoke.mjs
-
       - name: Build stable tarball
         run: |
           npm pack --silent --ignore-scripts
           mv "dsh-interim-narration-${TAG#v}.tgz" dsh-interim-narration.tgz
+
+      - name: Verify the exact archive and load both plugin entries
+        run: node test/pack-smoke.mjs dsh-interim-narration.tgz
 
       - name: Check exact npm version and tarball integrity
         id: registry

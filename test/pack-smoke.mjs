@@ -1,30 +1,17 @@
-// Verify that `npm pack` ships exactly the files the plugin needs at runtime and
-// that the packed manifest keeps the Cordis bundle + browser half declarations.
-// This catches "works from the repo, breaks from the registry" mistakes such as
-// forgetting `lib/client.js` or dropping `dsh.bundle` from the published entry.
+// No argument: pack the checkout into a disposable directory. In Release, test
+// the exact archive that will be published, without creating another one.
 import assert from 'node:assert/strict'
-import { execSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { execFileSync, execSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isolatedEnv } from './e2e-cli.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const manifest = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
-
-const raw = execSync('npm pack --dry-run --json', {
-  cwd: root,
-  encoding: 'utf8',
-  stdio: ['ignore', 'pipe', 'pipe'],
-})
-const packed = JSON.parse(raw)
-// npm returns an object keyed by package name; older versions return an array.
-const report = Array.isArray(packed) ? packed[0] : Object.values(packed)[0]
-assert.ok(report, 'npm pack must report one tarball')
-assert.equal(report.name, manifest.name)
-assert.equal(report.version, manifest.version, 'packed version must match package.json')
-
-const files = report.files.map((entry) => entry.path)
-for (const required of [
+assert.equal(manifest.name, 'dsh-interim-narration')
+const files = [
   'package.json',
   'lib/index.js',
   'lib/core.js',
@@ -39,26 +26,22 @@ for (const required of [
   'VERSIONING.md',
   'SECURITY.md',
   'screenshots.json',
-  ...JSON.parse(readFileSync(path.join(root, 'screenshots.json'), 'utf8')),
+  'docs/images/settings-page.png',
+  'docs/images/narration-example.png',
   'docs/images/narration-flow.svg',
   'docs/images/plugin-row.png',
   'LICENSE',
-]) {
-  assert.ok(files.includes(required), `tarball must contain ${required}`)
+]
+for (const file of JSON.parse(readFileSync(path.join(root, 'screenshots.json'), 'utf8'))) {
+  assert.ok(files.includes(file), `missing marketplace screenshot: ${file}`)
 }
-
-assert.ok(!files.some((file) => file.startsWith('test/')), 'tests must stay out of the tarball')
-assert.ok(!files.some((file) => file.startsWith('_dsh_inspect/')), 'local scratch files must stay out of the tarball')
-
-assert.ok(report.unpackedSize > 0, 'packed size must be non-zero')
 
 // The published manifest keeps the two extension points that make the plugin
 // installable (Cordis bundle patch) and configurable in the browser (client half).
-assert.ok(manifest.dsh?.bundle?.patch, 'dsh.bundle.patch must be declared')
+assert.equal(manifest.dsh?.bundle?.patch, './cordis.patch.yml')
 assert.equal(manifest.dsh?.client?.platform, 'web')
 assert.ok(Array.isArray(manifest.dsh.client.inject), 'dsh.client.inject must be a list')
 assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-commands'), 'client half must declare the command service')
-assert.ok(manifest.exports?.['./client'], 'exports["./client"] must be published')
 assert.ok(manifest.engines?.node, 'engines.node must be published')
 assert.match(manifest.engines.dsh, /^>=0\.2\.1-rc\.0\s+<0\.3\.0 \|\| \^0\.3\.0-rc\.2$/, 'DSH reads top-level engines.dsh')
 assert.equal(manifest.dsh?.engines?.dsh, manifest.engines.dsh, 'keep the legacy range in sync')
@@ -67,4 +50,51 @@ assert.equal(lock.version, manifest.version)
 assert.equal(lock.packages[''].version, manifest.version)
 assert.deepEqual(lock.packages[''].engines, manifest.engines)
 
-console.log(`pack smoke: ${files.length} files, ${report.unpackedSize} unpacked bytes, manifest ok`)
+function pack(dir) {
+  // Only the constant npm command needs a shell for npm.cmd on Windows. Keep
+  // paths (including spaces) out of the command string, and skip lifecycle hooks.
+  const filename = execSync('npm pack --silent --ignore-scripts', {
+    cwd: root, encoding: 'utf8', timeout: 60_000,
+    env: { ...process.env, npm_config_pack_destination: dir },
+  }).trim()
+  assert.equal(filename, `${manifest.name}-${manifest.version}.tgz`)
+  assert.equal(path.basename(filename), filename)
+  return path.join(dir, filename)
+}
+
+function unpack(archive, dest) {
+  // Feed tar through stdin so drive letters cannot be interpreted as remote
+  // hosts. Never let archive paths or links choose where to write on disk.
+  const input = readFileSync(archive)
+  const tar = (...args) => execFileSync('tar', args, { input, timeout: 10_000, maxBuffer: 4 * 1024 * 1024 })
+  const names = tar('-tzf', '-').toString().trimEnd().split(/\r?\n/)
+  assert.deepEqual(names.sort(), files.map(file => `package/${file}`).sort(), 'unexpected or missing packaged files')
+  let size = 0
+  for (const file of files) {
+    const bytes = tar('-xOzf', '-', `package/${file}`)
+    assert.ok(bytes.length && bytes.equals(readFileSync(path.join(root, file))), `archive differs from checkout: ${file}`)
+    const target = path.join(dest, file)
+    mkdirSync(path.dirname(target), { recursive: true })
+    writeFileSync(target, bytes, { flag: 'wx' })
+    size += bytes.length
+  }
+  return size
+}
+
+assert.ok(process.argv.length <= 3, 'usage: node test/pack-smoke.mjs [archive.tgz]')
+const temp = mkdtempSync(path.join(tmpdir(), 'narration 包-'))
+try {
+  const modules = path.join(temp, 'node_modules')
+  const size = unpack(process.argv[2] ?? pack(temp), path.join(modules, manifest.name))
+  // Only expose the peer supplied by DSH, not the checkout's node_modules.
+  const peer = path.join('@deepseek-ai', 'schemastery')
+  mkdirSync(path.join(modules, '@deepseek-ai'))
+  symlinkSync(realpathSync(path.join(root, 'node_modules', peer)), path.join(modules, peer), 'junction')
+  copyFileSync(new URL('./packed-consumer.mjs', import.meta.url), path.join(temp, 'consumer.mjs'))
+  execFileSync(process.execPath, ['consumer.mjs'], {
+    cwd: temp, env: isolatedEnv(temp), stdio: 'inherit', timeout: 15_000,
+  })
+  console.log(`pack smoke: ${files.length} files, ${size} unpacked bytes, host and client loaded from archive`)
+} finally {
+  rmSync(temp, { recursive: true, force: true, maxRetries: 5 })
+}

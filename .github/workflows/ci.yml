@@ -10,12 +10,17 @@ permissions:
 
 jobs:
   test:
-    name: Node ${{ matrix.node }}
-    runs-on: ubuntu-latest
+    name: Node ${{ matrix.node }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         node: ["20", "22", "24"]
+        os: [ubuntu-latest]
+        include:
+          - node: "22"
+            os: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -25,8 +30,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
-      # The entry test imports lib/index.js, which resolves schemastery; the
-      # other suites deliberately run dependency-free.
+      # Both source and archive entry tests use the peer supplied by DSH.
       - name: Install dev dependencies
         run: npm ci --no-audit --no-fund
 
@@ -45,7 +49,7 @@ jobs:
       - name: Client bundle tests
         run: node test/client-smoke.mjs
 
-      - name: Package manifest tests
+      - name: Load host and client from a real npm archive
         run: node test/pack-smoke.mjs
 
   integration:

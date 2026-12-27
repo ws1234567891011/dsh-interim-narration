@@ -5,6 +5,7 @@
 ## 开发环境
 
 - Node.js ≥ 20（仅用于跑测试；插件本身由 DSH 宿主加载）
+- 打包测试使用系统 `tar`（GNU tar 或 Windows 自带的 bsdtar）。
 - 常规测试不需要 DSH。端到端测试需要能启动 headless 的 DSH，版本范围见 `package.json` 的 `engines.dsh`。
 
 ```bash
@@ -14,11 +15,13 @@ npm ci
 node test/entry-smoke.mjs  # 入口 lib/index.js + Config schema
 node test/smoke.mjs        # 宿主逻辑及事件回归
 node test/client-smoke.mjs # 客户端 bundle：注册与渲染断言
-node test/pack-smoke.mjs   # npm 包内容与兼容性声明
+node test/pack-smoke.mjs   # 真打包，在临时目录按包名加载宿主和客户端
 npm run test:release       # 在临时目录里验证发布检查和说明生成，不会发布
 # 或
 npm test
 ```
+
+新增或删除随包文件时，同步更新 `test/pack-smoke.mjs` 的文件清单。要验证已有的本项目安装包，运行 `node test/pack-smoke.mjs <包路径.tgz>`，不会再次打包。验证会逐文件比对当前源码，再在隔离目录检查导出与入口。不需要安装到 DSH，也不会发布。
 
 ## 可选：比较真实模型的叙述效果
 
@@ -59,5 +62,5 @@ test/         host / client 测试，以及 mock LLM 端到端脚本
 ## Pull Request
 
 - 先开 issue 描述动机（除非是明显的 typo/文档修正）；
-- CI 在 Node 20/22/24 上验证发布声明并运行 `npm test` 覆盖的测试，另用固定版本 DSH 运行两套端到端测试。全部通过后再请求 review；
+- CI 在 Linux 的 Node 20/22/24 和 Windows 的 Node 22 上验证发布声明并运行 `npm test` 覆盖的测试，另用固定版本 DSH 运行两套端到端测试。全部通过后再请求 review；
 - 请在 PR 描述里附上验证方式（本地测试输出、或在 DSH 里观察到的效果）。
