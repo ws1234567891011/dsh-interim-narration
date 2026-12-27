@@ -1,6 +1,6 @@
 {
   "name": "dsh-interim-narration",
-  "version": "1.10.2",
+  "version": "1.10.3",
   "description": "让 DeepSeek Harness 的助手在使用工具时说明进展。模型没写说明时，输入框上方显示实际工具进度，回答结束自动消失。",
   "type": "module",
   "main": "lib/index.js",

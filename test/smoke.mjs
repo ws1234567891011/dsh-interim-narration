@@ -1726,18 +1726,20 @@ test('each tool closes a visible text segment; only the first can be the opening
   for (const [middle, tail, expected] of [
     ['No', '', true], ['正在', '处理', true], ['稍等', '已查到 2 笔。', true],
     ['稍等一下。', '请稍候。', false], ['One moment, please.', 'Still working on it.', false],
+    ['请稍', '等一下。', true], ['**One moment**, please.', '正在\n处理。', false],
+    ['`OK`', '请稍等。', true], ['One moment,\nplease.', '已查到 3 条。', true],
   ]) {
     const event = batchEvent([text('好的。'), call('a'), text(middle.slice(0, 1)), hidden, text(middle.slice(1)), call('b'), text(tail)])
     assert.deepEqual(inspectStep(event.data.message), { hasText: true, toolCalls: 2, hasNote: false, narrated: expected }, middle)
     assert.equal(viewOf(progress.apply(startProgress(), event)).narrated, expected, middle)
   }
-  assert.ok(progress.stateVersion > 8, 'replay old checkpoints with the new classification')
+  assert.ok(progress.stateVersion > 9, 'replay old checkpoints with the new classification')
 })
 
 test('waiting phrases keep the shared reveal time and cannot interrupt a reminder streak', () => {
   const p = narrationProbe()
   let state = startProgress()
-  for (const [i, text] of ['好的，稍等一下。', 'One moment, please.', '正在处理中。', 'I’m still working on it.'].entries()) {
+  for (const [i, text] of ['好的，稍等一下。', '**One moment**, please.', '正在\n处理中。', 'I’m still working on it.'].entries()) {
     const step = i + 1, id = `call-${step}`
     p.step(step, 1, text)
     assert.match(p.reminder(), step < 4 ? /最近一轮出现过/ : /进度检查：/)

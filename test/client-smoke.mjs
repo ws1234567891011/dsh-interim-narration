@@ -1658,6 +1658,21 @@ control.close()
     const unread = { kind: 'text', get text() { throw new Error('long reply already took over') } }
     assert.equal(hasLiveReply(format([streamText('已查到结果。'.repeat(50)), unread]), row), true)
     assert.equal(hasLiveReply(format([streamText('。'.repeat(200)), streamText('42')]), row), true)
+    // The sole letter may straddle a text-block seam beyond the short-note
+    // buffer. Private blocks and empty chunks don't break a surrogate pair;
+    // a tool call always does. A split emoji must not count as a word.
+    for (const size of [126, 127, 128, 129, 256]) {
+      for (const char of ['𠮷', '𝟙', '👍']) {
+        const left = streamText('。'.repeat(size) + char[0]), right = streamText(char[1])
+        const split = [left, streamText(''), privateBlock, right]
+        for (const suffix of [[], [streamingTool]]) {
+          assert.equal(hasLiveReply(format([...split, ...suffix]), row), char !== '👍', `split ${char} after ${size}`)
+        }
+        assert.equal(hasLiveReply(format([left, streamingTool, right]), row), false)
+      }
+    }
+    assert.equal(hasLiveReply(format([streamText('请稍'), streamingTool, streamText('等一下。')]), row), true)
+    assert.equal(hasLiveReply(format([streamText('One'), streamingTool, streamText('moment.')]), row), true)
     assert.equal(hasLiveReply(format([streamText('No\n')]), row), true, 'a newline ends the clause')
     assert.equal(hasLiveReply(format([streamText('正在处理，'), streamText('请稍等一下。')]), row), false)
   }

@@ -31,7 +31,7 @@ npm test
 
 子代理测试中的 `mixed-quiet` 和 `mixed-narrated` 把 `subagent` 和 `list_agents` 放在同一批。后者带开场说明并启用 `longWaitProgress`。探针按结果的调用 ID 核对进度：`pendingCounts` 与 `categories` 顺序一致，从 `[1, 1]` 变成 `[0, 1]` 或 `[1, 0]`，最后是 `[0, 0]`；最终回答会清空进度。调用 ID 不出现在客户端视图中。`short-quiet` 则把两个工具放在相邻批次，检查上批摘要不夹带当前批的待返回计数。回环只验证宿主投影，30 秒的显示边界由客户端测试用可控时钟验证。
 
-`waiting-only` 和 `update-after-wait` 区分只说「稍等」和等待语后跟具体说明的批次。更新短句识别规则时，在 `test/wait-notes.mjs` 同时添加等待语和容易混淆的实质回复。宿主投影、独立评测和新旧两种客户端流都用这些例子；客户端还逐字检查拆块位置，确保进度行不闪退。投影计算规则改变时要递增 `stateVersion`，避免沿用旧判定。
+`waiting-only` 和 `update-after-wait` 区分只说「稍等」和等待语后跟具体说明的批次。`formatted-wait` 和 `literal-status` 区分强调的等待语与代码中的返回值。更新短句识别规则时，在 `test/wait-notes.mjs` 同时添加等待语和容易混淆的实质回复。软换行可以拆开短语，空行、列表项、引用和工具调用不能拼接。宿主投影、独立评测和新旧两种客户端流都用这些例子；客户端还逐字检查拆块位置，确保进度行不闪退。投影计算规则改变时要递增 `stateVersion`，避免沿用旧判定。
 
 前缀测试覆盖 `openai-completions`、`openai-responses` 和 `anthropic-messages`。每种接口分别开关加压，跑持续静默、恢复汇报后再次静默两种场景，共 12 组。每组用中文提示词，分 13 批调用 `list_agents`，再给最终答案。
 

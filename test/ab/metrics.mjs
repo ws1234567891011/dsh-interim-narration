@@ -22,6 +22,29 @@ function isFiller(part) {
     /^(?:please wait|(?:one moment|just a moment|hold on|please hold on|please wait a moment)(?: please)?)$/u.test(words)
 }
 
+// Score complete clauses, not individual Markdown lines. Work backwards
+// through possible word wraps independently of the plugin's stream matcher.
+function fillerClause(clause) {
+  if (!clause.includes('\n')) return isFiller(clause)
+  const lines = clause.split('\n')
+  const ends = [lines.length]
+  for (let start = lines.length - 1; start >= 0; start--) {
+    if (ends.some(end => isFiller(lines.slice(start, end).join(' ')))) ends.push(start)
+  }
+  return ends.at(-1) === 0
+}
+
+function isNote(before) {
+  if (!/[\p{L}\p{N}]/u.test(before)) return false
+  if (before.trim().length > 128) return true
+  const plain = before.normalize('NFKC').toLowerCase().replace(/\r\n?/gu, '\n').replace(/[^\S\n]+/gu, ' ')
+  if (/(?:`|^ *~~~)[\s\S]*[\p{L}\p{N}]|[a-z0-9][_*]+[a-z0-9]/mu.test(plain)) return true
+  return plain.split(/\n *(?=>|[*+-] )/u).some(block => block.replace(/[*_]+/gu, '')
+    .replace(/\bi['’]m\b/gu, 'i am').replace(/\bi['’]ll\b/gu, 'i will')
+    .replace(/\b(moment|on) *, *(?:\n *)?(?=please\b)/gu, '$1\n')
+    .split(/[\p{P}]+|\n(?: *\n)+/u).some(part => !fillerClause(part)))
+}
+
 export function observeRun() {
   const seen = new Set()
   let streak = 0
@@ -35,11 +58,7 @@ export function observeRun() {
         else if (!calls && block.type === 'text') before += block.text
       }
       const value = normalise(before)
-      const note = /[\p{L}\p{N}]/u.test(value) && (before.trim().length > 128 ||
-        before.normalize('NFKC').toLowerCase().replace(/[^\S\r\n]+/gu, ' ')
-          .replace(/\bi['’]m\b/gu, 'i am').replace(/\bi['’]ll\b/gu, 'i will')
-          .replace(/\b(moment|hold on) *, *(?=please *(?:[\p{P}\r\n]|$))/gu, '$1 ')
-          .split(/[\p{P}\r\n]+/u).some(part => !isFiller(part)))
+      const note = isNote(before)
       if (!calls) {
         if (note) streak = 0
         return

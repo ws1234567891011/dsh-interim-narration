@@ -18,8 +18,8 @@ const scenarios = [
     name: 'rearm', batches: 13, changes: [1, 4, 8],
     notes: new Map([
       [5, '前四批都已返回代理列表，接下来核对各批的代理数量。'],
-      [6, 'One moment, please.'],
-      [7, '我正在处理。'], // Filler must not interrupt the three silent batches.
+      [6, '**One moment**, please.'],
+      [7, '我正在\n处理。'], // Soft wraps must not interrupt the three silent batches.
       [8, '正在处理中，请稍候。'],
       [9, '已核对八批代理数量，接下来检查最后五批的状态。'], // No fourth update after another recovery.
     ]),

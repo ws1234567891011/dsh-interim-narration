@@ -12,6 +12,17 @@ export const waits = [
   'Im working on it.', 'Im still working on it.',
   'Still working on it.', 'I am still working on it.', "I'm still working on it.", 'I’m still working on it.',
   "I'll continue.", 'I’ll continue.', 'I will continue.', 'OK, one moment, please. Still working on it.',
+  '请稍\n等一下。', '正在\r\n处理中。', '好的，**请稍等**一下。', '正在**处理**中，请稍候。',
+  '请稍\n等一下。\n\n我正在\n处理。', '请稍候。\n\n**请稍等**。',
+  '**One moment**, please.', 'One *moment*, please.', 'One moment,\nplease.', 'One moment,\r\n  please.',
+  '**Please** wait.', '_Please_ wait.', 'Please\nwait a moment.', 'One\nmoment, please.',
+  'I’m **still working** on it.', 'I am\nstill working on it.', 'Hold on,\n**please**.',
+  'Please wait\nOne moment.', 'One moment,\nplease wait.', 'OK!\n\n**One moment**, please.',
+  'Hold\non, please.', 'One moment, please\nwait.', 'Hold on, please\nwait a moment.',
+  'Please hold on, please\nwait.', 'Hold on,\nplease\nwait.', 'Please\nwait\na\nmoment,\nplease.',
+  'One moment, please\nworking on it.', '好\n的\n请\n稍\n等。',
+  'Hold\n*on*, please.', 'Hold\n**on**, please.', '请稍\n**等**一下。',
+  '* 请稍等。\n* 正在处理。', '> One moment, please.\n> Please wait.',
 ]
 
 export const updates = [
@@ -22,4 +33,12 @@ export const updates = [
   'One moment, please wait 5 seconds.', '请稍候，我还在处理最后 2 笔。', '正在进行中：核对金额。', 'One\tmoment, please confirm.',
   'IM working on item 2.', 'IM.', 'Please hold on, please wait 2 seconds.', 'Please wait a moment, please check row 3.',
   'IAM working on it.', 'IAM still working on it.',
+  '请稍\n等 5 秒。', '请稍等。\n\n**已核对 3 份**。', '请稍\n\n等一下。', '正在\n处理第 2 笔。',
+  '**No**', 'No\r\n', 'No\n', 'One\n\nmoment.', '**Please** check row 3.', 'One_moment',
+  '**One moment**, please check the logs.', 'One moment,\nplease wait 5 seconds.',
+  'Hold\non, please wait 3 seconds.', 'One moment,\n\nplease.', 'One moment, please\nwait 3 seconds.',
+  'O*K', 'N_ext', 'OK\nNo.', '请稍等。\n\n`OK`',
+  '* Hold\n* On', '+ Hold\n+ On', '- Hold\n- On', 'Hold\n> On', 'Hold\n>On',
+  'Hold\r\n  * On', 'Hold\n\t+ On', '请稍\n> 等一下。', '请稍\n* 等一下。',
+  '`Please wait`', '`OK`', '`请稍等`', '```\nPlease wait\n```', '~~~\n稍等\n~~~', '返回值为 `OK`。',
 ]

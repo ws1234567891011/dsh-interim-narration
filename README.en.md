@@ -30,7 +30,7 @@ When a batch mixes tool categories, the first result reveals which categories ar
 
 Consecutive quiet batches show the previous batch's categories and counts alongside the current activity. Only the most recent fully returned batch is included, without paths or tool content. When all calls return without cancellations, the strip says “Waiting for the assistant”. A model retry keeps returned progress visible.
 
-As the assistant streams “One moment, please” or “I’m still working on it”, the strip stays visible rather than disappearing at the first letter. A concrete update such as “I’m working on item 2” takes its place. Even if the final answer is just “OK”, the strip clears when the answer is committed. It never edits the assistant's words or inserts a chat message.
+The strip stays visible while the assistant says “One moment, please”, even if the phrase is bold or split across two lines. A concrete update like “I’m working on item 2” or a literal status such as `OK` in backticks takes its place. A plain “OK” counts as an acknowledgement, but if that's the whole answer, the strip still clears when the reply finishes. The plugin never edits the assistant's words or inserts a chat message.
 
 The strip is centered above the input. Consecutive batches without a concrete update share one half-second delay. “One moment, please” alone still counts as silence, even with the 30-second option off. On wide screens, the elapsed label appears after 10 seconds. It measures the current batch only, including the wait for the assistant to respond.
 
