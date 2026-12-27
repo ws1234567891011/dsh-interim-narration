@@ -8,73 +8,11 @@ import http from 'node:http'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { spawn, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { findCli, isolatedEnv, removeDir, runCli } from './e2e-cli.mjs'
 
-const ROOT = path.resolve(import.meta.dirname, '..')
+const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const PROFILE_PREFIX = 'e2e-subagent'
-
-function isolatedEnv(tmp) {
-  // Never inherit the invoking desktop's profile, session or temp overrides.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(DSH_.*|TEMP|TMP|TMPDIR)$/i.test(key)))
-  return {
-    ...env, DSH_HOME: path.join(tmp, 'home'), DSH_TELEMETRY_DISABLED: '1',
-    TEMP: tmp, TMP: tmp, TMPDIR: tmp,
-  }
-}
-
-function findCli() {
-  if (process.env.DSH_CLI) return process.env.DSH_CLI
-  if (process.platform === 'win32') {
-    const base = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local')
-    const candidates = [
-      path.join(base, 'Programs', 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd'),
-      path.join(base, 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd'),
-    ]
-    for (const candidate of candidates) if (fs.existsSync(candidate)) return candidate
-  }
-  const command = process.platform === 'win32' ? 'cmd.exe' : 'dsh'
-  const args = process.platform === 'win32' ? ['/c', 'dsh', '--version'] : ['--version']
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-narration-version-'))
-  try {
-    const probe = spawnSync(command, args, { cwd: tmp, env: isolatedEnv(tmp), encoding: 'utf8', timeout: 30000 })
-    if (probe.status === 0 && /^\d+\.\d+/.test(String(probe.stdout ?? '').trim())) return 'dsh'
-    return null
-  } finally {
-    removeDir(tmp)
-  }
-}
-
-function runCli(cli, args, options = {}) {
-  const quote = (value) => (/[\s"]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value)
-  const base = {
-    cwd: options.cwd,
-    env: options.env,
-    stdio: ['ignore', 'pipe', 'ignore'],
-  }
-  const command = process.platform === 'win32' ? `${quote(cli)} ${args.map(quote).join(' ')}` : cli
-  const launch = process.platform === 'win32' ? { ...base, shell: true } : base
-  const timeout = options.timeout ?? 240000
-  return new Promise((resolve) => {
-    const child = spawn(command, process.platform === 'win32' ? [] : args, launch)
-    // Don't retain config dumps or echo CLI transcripts on failure.
-    const marker = 'PARENT-OK'
-    let suffix = '', sawAnswer = false
-    child.stdout.setEncoding('utf8').on('data', chunk => {
-      const text = suffix + chunk
-      sawAnswer ||= text.includes(marker)
-      suffix = text.slice(1 - marker.length)
-    })
-    const timer = setTimeout(() => child.kill(), timeout)
-    child.on('error', () => {
-      clearTimeout(timer)
-      resolve({ status: 'spawn error' })
-    })
-    child.on('close', (status) => {
-      clearTimeout(timer)
-      resolve({ status, sawAnswer })
-    })
-  })
-}
 
 function sseChunk(object) {
   return `data: ${JSON.stringify(object)}\n\n`
@@ -230,7 +168,7 @@ const cli = findCli()
 if (!cli) {
   if (process.env.DSH_E2E_REQUIRED === '1') throw new Error('Required DSH launcher not found')
   console.log('e2e-subagent: SKIPPED - no DSH launcher found (set DSH_CLI to a dsh launcher to run this test)')
-  process.exit(0)
+  process.exit(process.exitCode ?? 0)
 }
 
 // Run the same real delegation with different narration conditions. A
@@ -244,8 +182,7 @@ for (const scenario of [
   const started = Date.now()
   const profile = `${PROFILE_PREFIX}-${Date.now().toString(36)}`
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-narration-subagent-'))
-  const env = isolatedEnv(tmp)
-  const profileDir = path.join(env.DSH_HOME, 'profiles', profile)
+  const profileDir = path.join(isolatedEnv(tmp).DSH_HOME, 'profiles', profile)
   const logFile = path.join(tmp, 'narration.log')
   const reportFile = path.join(tmp, 'projection.log')
   const overlay = path.join(tmp, 'overlay.yml')
@@ -258,7 +195,6 @@ for (const scenario of [
 
     const created = await runCli(cli, ['--profile', profile, '--from-default-profile', 'headless', '--dump-config'], {
       cwd: tmp,
-      env,
       timeout: 120000,
     })
     assert(created.status === 0, `profile creation failed (exit ${created.status})`)
@@ -270,7 +206,7 @@ for (const scenario of [
 
     const probe = path.join(profileDir, 'node_modules', 'narration-progress-probe')
     fs.mkdirSync(probe)
-    fs.copyFileSync(path.join(import.meta.dirname, 'projection-probe.mjs'), path.join(probe, 'index.mjs'))
+    fs.copyFileSync(new URL('./projection-probe.mjs', import.meta.url), path.join(probe, 'index.mjs'))
     fs.writeFileSync(path.join(probe, 'package.json'), JSON.stringify({
       name: 'narration-progress-probe', private: true, type: 'module', main: 'index.mjs',
     }))
@@ -311,7 +247,7 @@ for (const scenario of [
 
     const task = await runCli(cli, ['--profile', profile, '--patch', overlay, parentTask], {
       cwd: tmp,
-      env: { ...env, MOCK_API_KEY: 'mock-key', DSH_PERMISSION_MODE: 'danger-full-access' },
+      marker: 'PARENT-OK',
     })
     assert(task.status === 0, `headless task failed (exit ${task.status})`)
     assert(task.sawAnswer, 'task output did not contain PARENT-OK')
@@ -362,21 +298,5 @@ for (const scenario of [
   } finally {
     await mock?.close()
     removeDir(tmp)
-  }
-}
-
-/** Remove a temporary directory without ever failing the test run. */
-function removeDir(target) {
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    try {
-      fs.rmSync(target, { recursive: true, force: true, maxRetries: 2, retryDelay: 150 })
-      return
-    } catch (error) {
-      if (attempt === 7) {
-        console.warn(`e2e-subagent: cleanup skipped for ${target} (${error instanceof Error ? error.message : String(error)})`)
-        return
-      }
-      spawnSync(process.platform === 'win32' ? 'cmd.exe' : 'sleep', process.platform === 'win32' ? ['/c', 'timeout', '/t', '1', '/nobreak'] : ['1'])
-    }
   }
 }
