@@ -23,6 +23,12 @@ npm test
 
 新增或删除随包文件时，同步更新 `test/pack-smoke.mjs` 的文件清单。要验证已有的本项目安装包，运行 `node test/pack-smoke.mjs <包路径.tgz>`，不会再次打包。验证会逐文件比对当前源码，再在隔离目录检查导出与入口。不需要安装到 DSH，也不会发布。
 
+## 本地回环测试
+
+`npm run test:e2e`、`npm run test:e2e:subagent` 和 `npm run test:e2e:prefix` 通过真实 DSH 启动器访问本机模拟端点。可用 `DSH_CLI` 指定启动器；设置 `DSH_E2E_REQUIRED=1` 可避免因找不到 DSH 而跳过。三项均使用临时配置和模拟密钥，不需要真实模型额度。
+
+前缀测试对 `openai-completions` 和 `openai-responses` 各跑两组。固定中文，分别开启和关闭加压，每组让主代理分两批调用 `list_agents`。比较指令、工具定义和每条已发消息的摘要，检查三次请求中的加压说明累计次数为 `0 → 1 → 1` 或 `0 → 0 → 0`。日志不输出请求原文。这里验证的是请求序列，不是提供方的缓存命中率。
+
 ## 可选：比较真实模型的叙述效果
 
 这项实验**会消耗模型额度**，不在 `npm test`、CI 或插件运行时执行。准备一份可信的、只配置模型路由的 DSH overlay，通过 `apiKeyEnv` 引用当地环境变量，不要把密钥、桌面 profile 或私人对话提交到仓库。使用 DSH 0.3.0-rc.4 的 headless 启动器（可用 `DSH_CLI` 指定可执行文件）。
@@ -62,5 +68,5 @@ test/         host / client 测试，以及 mock LLM 端到端脚本
 ## Pull Request
 
 - 先开 issue 描述动机（除非是明显的 typo/文档修正）；
-- CI 在 Linux 的 Node 20/22/24 和 Windows 的 Node 22 上验证发布声明并运行 `npm test` 覆盖的测试，另用 Node 24.22.3 分别启动 DSH 0.3.0-rc.4 和 0.4.0-rc.1，核对实际版本后运行两套端到端测试。全部通过后再请求 review；
+- CI 在 Linux 的 Node 20/22/24 和 Windows 的 Node 22 上验证发布声明并运行 `npm test` 覆盖的测试，另用 Node 24.22.3 分别启动 DSH 0.3.0-rc.4 和 0.4.0-rc.1，核对实际版本后运行三套端到端测试。全部通过后再请求 review；
 - 请在 PR 描述里附上验证方式（本地测试输出、或在 DSH 里观察到的效果）。

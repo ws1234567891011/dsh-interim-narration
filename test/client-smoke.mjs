@@ -324,6 +324,23 @@ for (const lang of ['zh', 'en']) {
   assert.equal(active('escalateAfter').disabled, false)
   assert.equal(active('previewSteps').disabled, false)
   assert.match(active('previewSteps')['aria-description'], /10.*11/u)
+  for (const key of ['fixedTitle', 'fixedHint', 'fixedEnglish', 'fixedChinese', 'languageHint',
+    'previewOff', 'previewNoReminder', 'previewStatic', 'previewAuto']) assert.ok(messages[lang][key], `${lang}: ${key}`)
+  for (const [overrides, expected, auto] of [
+    [{ enabled: false, reminder: false, enforce: false }, 'previewOff', false],
+    [{ reminder: false, enforce: false }, 'previewNoReminder', true],
+    [{ enforce: false }, 'previewStatic', true],
+    [{ language: 'en-US', enforce: false }, 'previewStatic', false],
+    [{ language: 'zh' }, 'previewIdle', false],
+  ]) {
+    const value = { ...snapshot.value, ...overrides }
+    const panel = rendered.type({ ...rendered.props, t, scope: { getSnapshot: () => ({ ...snapshot, value }) } })
+    const preview = findNodes(panel, n => n.props?.key === 'preview')[0]
+    assert.equal(findNodes(preview, n => n.props?.role === 'status')[0].children[0], t(expected))
+    assert.equal(findNodes(preview, n => n.children?.[0] === t('previewAuto')).length, Number(auto))
+    const host = hostBuildPreview(hostResolveConfig(value))
+    assert.equal(findNodes(preview, n => n.type === 'pre')[0].children[0], [host.text, host.reminder].filter(Boolean).join('\n\n'))
+  }
 }
 assert.equal(findNodes(container, node => node.props?.['aria-pressed'] === true).length, 1)
 assert.ok(findNodes(container, node => ['input', 'select'].includes(node.type)).every(node => node.props['aria-label']))
@@ -614,6 +631,125 @@ snapshot.status = chatSnapshot.status = 'ready'
 delete scope.set
 scope.mutate = originalMutate
 chatScope.mutate = originalChatMutate
+
+// The composer commits only the changed fields, once, against the live
+// revision. Locale aliases and every unrelated preference remain untouched.
+{
+  const before = { ...snapshot }
+  const writes = []
+  const choices = async () => (await command.ui.options()).filter(row => row.group.name === 'fixed')
+  const set = (key, value) => ({ op: 'set', path: [key], value })
+  const [chinese, english] = await choices()
+  assert.deepEqual([chinese.id, english.id], ['fixed:zh', 'fixed:en'])
+  assert.deepEqual([chinese.detail, english.detail], ['fixed:zh', 'fixed:en'], 'popup search uses label and detail, not id')
+  assert.ok(!chinese.active && !english.active)
+  try {
+    scope.mutate = async (ops, revision) => { writes.push({ ops, revision }); return true }
+    snapshot.revision = 4
+    await command.ui.onSelect(english)
+    assert.deepEqual(writes.splice(0), [{ revision: 4, ops: [set('language', 'en'), set('enforce', false)] }])
+    snapshot.value = { ...snapshot.value, language: 'en-US', reminder: false, enabled: false }
+    await command.ui.onSelect(english)
+    assert.deepEqual(writes.splice(0), [{ revision: 4, ops: [set('enforce', false)] }])
+    snapshot.value.enforce = false
+    assert.equal((await choices())[1].active, true)
+    await command.ui.onSelect(english)
+    assert.equal(writes.length, 0)
+    await command.ui.onSelect(chinese)
+    assert.deepEqual(writes.splice(0), [{ revision: 4, ops: [set('language', 'zh')] }])
+    await assert.rejects(command.ui.onSelect({ id: 'fixed:auto' }), /writeRejected/)
+    snapshot.writable = false
+    assert.deepEqual(await choices(), [])
+    await assert.rejects(command.ui.onSelect(chinese), /writeRejected/)
+    snapshot.writable = true
+    snapshot.status = 'loading'
+    assert.deepEqual(await choices(), [])
+    await assert.rejects(command.ui.onSelect(chinese), /writeRejected/)
+    assert.equal(writes.length, 0)
+    snapshot.status = 'ready'
+    scope.mutate = async () => { writes.push('rejected'); return false }
+    await assert.rejects(command.ui.onSelect(chinese), /writeRejected/)
+    assert.deepEqual(writes, ['rejected'])
+  } finally {
+    Object.assign(snapshot, before)
+    scope.mutate = originalMutate
+  }
+}
+
+// Re-render the actual page after each interaction. The buttons edit a draft,
+// unlike a slash-command pick. Don't use the draft helpers to predict writes.
+{
+  const hooks = { useState: react.useState, useEffect: react.useEffect, useRef: react.useRef }
+  const states = [], writes = [], cleanups = []
+  let index, refresh, finish
+  let current = { ...snapshot, value: { ...snapshot.value, language: ' zh-Hans ' } }
+  const model = {
+    getSnapshot: () => current,
+    subscribe(listener) { refresh = listener; return () => { refresh = null } },
+    mutate(ops, revision) { writes.push({ ops, revision }); return new Promise(resolve => { finish = resolve }) },
+  }
+  const render = () => {
+    index = 0
+    const panel = rendered.type({ ...rendered.props, scope: model })
+    const button = key => findNodes(panel, n => n.type === 'button' && n.children?.[0] === `interimNarration.${key}`)[0].props
+    const field = key => findNodes(panel, n => ['input', 'select'].includes(n.type) && n.props['aria-label'] === `interimNarration.${key}`)[0].props
+    return { button, field, text: JSON.stringify(panel) }
+  }
+  try {
+    react.useState = init => {
+      const i = index++
+      if (!(i in states)) states[i] = hooks.useState(init)[0]
+      return [states[i], v => { states[i] = typeof v === 'function' ? v(states[i]) : v }]
+    }
+    react.useRef = init => react.useState(() => ({ current: init }))[0]
+    react.useEffect = effect => {
+      const i = index++
+      if (i in states) return
+      states[i] = true
+      const off = effect()
+      if (typeof off === 'function') cleanups.push(off)
+    }
+    render().field('language').onChange({ currentTarget: { value: 'en' } })
+    assert.equal(render().button('save').disabled, false)
+    render().field('language').onChange({ currentTarget: { value: 'zh' } })
+    assert.equal(render().button('save').disabled, true, 'selecting the original language preserves the saved region tag')
+    render().field('style').onChange({ currentTarget: { value: 'concise' } })
+    render().button('fixedEnglish').onClick()
+    const en = render()
+    assert.equal(en.field('language').value, 'en')
+    assert.equal(en.field('enforce').checked, false)
+    assert.equal(en.field('previewSteps').disabled, true)
+    assert.equal(en.button('fixedEnglish')['aria-pressed'], true)
+    assert.match(en.text, /previewStatic/)
+    assert.match(en.text, /## Narration reminder/)
+    assert.doesNotMatch(en.text, /previewAuto/)
+    en.button('fixedChinese').onClick()
+    assert.equal(render().field('style').value, 'concise')
+    assert.equal(writes.length, 0)
+    const pending = render().button('save').onClick()
+    assert.equal(render().button('fixedEnglish').disabled, true)
+    assert.deepEqual(writes, [{ revision: 3, ops: [
+      { op: 'set', path: ['style'], value: 'concise' }, { op: 'set', path: ['enforce'], value: false },
+    ] }], 'returning to the stored locale must not replace its region tag')
+    finish(false)
+    await pending
+    assert.equal(render().field('enforce').checked, false, 'a rejected save keeps the draft')
+    current = { ...current, revision: 4 }
+    refresh()
+    assert.equal(render().button('fixedEnglish').disabled, true, 'review conflicts first')
+    assert.equal(render().button('save').disabled, true)
+    render().button('discard').onClick()
+    assert.equal(render().field('enforce').checked, true)
+    assert.equal(render().field('style').value, 'standard')
+    current = { ...current, writable: false }
+    refresh()
+    assert.equal(render().button('fixedEnglish').disabled, true)
+    assert.equal(writes.length, 1)
+  } finally {
+    for (const cleanup of cleanups) cleanup()
+    Object.assign(react, hooks)
+  }
+}
 
 // --- reset controls --------------------------------------------------------
 const { editDraft, reconcileDraft, draftOps } = moduleExports.__draft

@@ -570,6 +570,28 @@ test('enforce: false and escalateAfter keep the reminder static', () => {
   assert.match(harder.text({ agent: { session } }), /注意：最近一轮出现过/)
 })
 
+test('fixed prompts keep both sections stable across languages, silent steps and turns', () => {
+  for (const language of ['zh', 'en', ' zh-Hans ', 'en-US']) {
+    const { ctx, sections, listeners } = fakeCtx()
+    apply(ctx, { language, enforce: false })
+    const session = { id: 'fixed-prompt' }
+    const emit = (type, data) => listeners.get('session/event')(session, { type, data })
+    const render = () => sections.map(s => s.text({ agent: { session } }))
+    const original = render()
+    assert.ok(original.every(Boolean), 'a fixed prompt still includes the static end reminder')
+    assert.match(original[1], language.startsWith('en') ? /## Narration reminder/ : /## 过程叙述提醒/)
+    for (const [i, text] of ['请检查数据。', 'Please check the data.'].entries()) {
+      emit('turn/start', { turn: i + 1 })
+      emit('user/message', { message: { role: 'user', content: text } })
+      assert.deepEqual(render(), original)
+      for (let step = 1; step <= 11; step++) {
+        emit('assistant/message', { step, message: { content: [{ type: 'tool-call', name: 'read' }] } })
+        assert.deepEqual(render(), original)
+      }
+    }
+  }
+})
+
 test('the escalation line follows the reminder language and stays identical', () => {
   const en = resolveConfig({ language: 'en' })
   assert.doesNotMatch(buildReminderText(en, { silentSteps: 0 }), /called a tool without any narration/)

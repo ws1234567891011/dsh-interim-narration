@@ -1,6 +1,6 @@
 {
   "name": "dsh-interim-narration",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "让 DeepSeek Harness 的助手在使用工具时说明进展。模型没写说明时，输入框上方显示实际工具进度，回答结束自动消失。",
   "type": "module",
   "main": "lib/index.js",
@@ -36,6 +36,7 @@
     "release:check": "node test/release-check.mjs",
     "test:e2e": "node test/e2e.mjs",
     "test:e2e:subagent": "node test/e2e-subagent.mjs",
+    "test:e2e:prefix": "node test/e2e-prefix.mjs",
     "eval:ab": "node test/ab/run.mjs",
     "mock": "node test/mock-llm.mjs"
   },

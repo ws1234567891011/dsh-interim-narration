@@ -73,7 +73,7 @@ The fields you'll actually touch:
 | `contract` | full | Compact keeps the same cadence with fewer explanations and examples |
 | `maxSentences` | 0 | 0 follows the preset; 1–10 is a cap, not a target. A cap of one includes the opening |
 | `minToolCalls` | 2 | Allow tasks with at most this many calls to skip intermediate notes; 0 removes the exception for tool tasks |
-| `language` | auto | Follows the language of your last message; can be pinned to Chinese or English |
+| `language` | auto | Use the first identifiable user language each turn for built-in instructions, or pin Chinese or English. This does not set the reply language |
 | `announcePlan` | on | State the goal and first step before using tools, even for short tasks |
 | `enforce` | on | When reminders are on, escalate only for a missed opening or silence beyond the short-task allowance |
 | `escalateAfter` | 1 | How many silent steps before it gets sharper; 1 is the most eager |
@@ -83,7 +83,7 @@ By default, the assistant can say “I’ll compare the amounts in the two sprea
 
 The plugin counts top-level calls recorded by DSH. Three calls in one step count as three calls but one batch. A single wrapper counts once, regardless of its internals. An opening must precede the first call. “OK” or “Okay, continuing” alone doesn't count, but “Okay, continuing with invoice 2” does. A substantive standalone reply breaks a silent streak without being counted as tool progress. This heuristic cannot judge how useful a note is.
 
-Type `/narration` in the composer to pause or enable narration, change the level of detail or apply a display preset. If another window has already paused narration, selecting “Pause” won't turn it back on.
+Type `/narration` in the composer to pause or enable narration, change the level of detail, pin a prompt language or apply a display preset. If another window has already paused narration, selecting “Pause” won't turn it back on.
 
 `order`, `text`, `extra` and `logFile` are install-time options — edit `cordis.patch.yml` in your profile for those.
 
@@ -120,15 +120,17 @@ Select **Check npm** at the bottom of Settings → Interim narration. The number
 
 ## Cache impact
 
+To keep the instructions stable in a long session, open **Settings → Interim narration → Prompt → Stable prompts for long chats**. Select **Use Chinese · no escalation** or **Use English · no escalation**, then **Save**. Alternatively, type `/narration` and choose the same option in the menu to save it directly.
+
+The preset only pins the built-in prompt language and disables escalation (`enforce: false`). It does not set the reply language or change the opening, static reminder, progress strip or chat display. To return to the defaults, choose **Auto** in **Basics**, turn escalation back on in **Prompt**, and save. Resetting the Prompt tab alone does not reset the language.
+
 The plugin reuses rendered prompts in memory for the current configuration. It does not control server caches.
 
 - With unchanged settings and language, the main contract stays stable. Cache hits depend on the provider.
 - When a reminder is due, one fixed line is added for the rest of the turn. Each new turn starts fresh, even after cancellation.
 - `language: auto` locks onto the first user message with a detectable language per turn. When assembly precedes message admission, the first request can use the previous language (Chinese if none).
 - A short follow-up like `ok` inherits the previous language. Runtime snapshots, child completion notices and agent messages relayed to the main session cannot select the language.
-- In our DSH 0.3.0-rc.4 test the reminder update was appended to history without changing the original system message. Other adapters can rebuild the system prompt instead.
-
-For a stable prompt in long sessions, pick a fixed language in **Basics**, turn off **Escalate after a silent step** in **Prompt** (`enforce: false`), save, and leave the settings unchanged. This keeps the opening, static reminder and tool progress available without adding a stronger reminder after silence. Other plugins and model adapters can still change the prefix. Cache hits are not guaranteed.
+- In a local DSH 0.4.0-rc.1 test with Chinese pinned and two silent tool batches, both Chat Completions and Responses kept previously sent messages intact. With escalation on, a single update followed the first batch; with it off, none was added. This checks outgoing requests, not provider cache hits or costs. Other plugins, adapters and gateways may still change the prefix.
 
 ## Why can't I collapse a whole turn after an interjection?
 
@@ -173,6 +175,7 @@ npm ci                      # DSH supplies schemastery at runtime
 npm test                    # entry, host, client, package and release notes (no publishing)
 npm run test:e2e    # one real headless DSH run against a local mock model (~6s)
 npm run test:e2e:subagent  # parent calls subagent; the child must not narrate
+npm run test:e2e:prefix    # compare outgoing history on both APIs with escalation on and off
 ```
 
 Local end-to-end tests skip if no DSH launcher is available. CI tests DSH 0.3.0-rc.4 and 0.4.0-rc.1 separately with `DSH_E2E_REQUIRED=1`, so a missing launcher fails the job. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.

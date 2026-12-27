@@ -1,4 +1,4 @@
-// Shared by the two loopback-only tests. The opt-in live benchmark has its
+// Shared by the loopback-only tests. The opt-in live benchmark has its
 // own launcher: it needs model credentials, whereas these tests never do.
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'

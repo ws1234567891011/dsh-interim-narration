@@ -80,3 +80,5 @@ jobs:
         run: |
           node test/e2e.mjs
           node test/e2e-subagent.mjs
+      - name: Check request prefixes on Completions and Responses
+        run: node test/e2e-prefix.mjs
