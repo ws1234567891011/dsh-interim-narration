@@ -876,6 +876,7 @@ test('resolveConfig fills defaults', () => {
   assert.deepEqual(resolveConfig(undefined), {
     enabled: true,
     liveProgress: true,
+    longWaitProgress: false,
     order: DEFAULT_ORDER,
     style: DEFAULT_STYLE,
     contract: DEFAULT_CONTRACT,
@@ -939,6 +940,7 @@ test('resolveConfig rejects bad values', () => {
     [[], /config must be a mapping\/object/],
     [{ enabled: 'yes' }, /config\.enabled/],
     [{ liveProgress: 'yes' }, /config\.liveProgress/],
+    [{ longWaitProgress: 1 }, /config\.longWaitProgress/],
     [{ order: Number.NaN }, /config\.order/],
     [{ order: Infinity }, /config\.order/],
     [{ style: 'fancy' }, /config\.style/],
@@ -1755,6 +1757,27 @@ test('progress registers on the optional projection service without altering pro
   assert.equal(installed.wire.summary, false)
   assert.equal(viewOf(progress.init({})), null)
   assert.deepEqual(buildPreview(resolveConfig({ liveProgress: false })), buildPreview(resolveConfig({})))
+})
+
+test('long waits use existing narrated projections without changing prompt text or reminders', () => {
+  const config = resolveConfig({ longWaitProgress: true })
+  assert.equal(config.longWaitProgress, true)
+  for (const silentSteps of [0, 1, 4]) {
+    assert.deepEqual(buildPreview(config, { silentSteps }), buildPreview(resolveConfig({}), { silentSteps }))
+  }
+  const start = progress.apply(startProgress(), batchEvent([
+    { type: 'text', text: '正在核对两份资料。' }, call('a'), call('b', 'pwsh'),
+  ], {}, 100))
+  const partial = progress.apply(start, resultEvent('a', { error: { code: 'TIMEOUT' } }))
+  const done = progress.apply(partial, resultEvent('b'))
+  for (const state of [start, partial, done]) {
+    const view = viewOf(state)
+    assert.equal(view.narrated, true)
+    assert.equal(view.startedAt, 1100)
+    assert.equal(view.graceStartedAt, null, 'no silent stretch to inherit')
+  }
+  assert.deepEqual(viewOf(partial).pendingCounts, [0, 1])
+  assert.equal(viewOf(progress.apply(done, batchEvent([call('next')], { step: 2 }, 40100))).graceStartedAt, 41100)
 })
 
 test('parallel results are matched once by call id and step, not by completion order', () => {

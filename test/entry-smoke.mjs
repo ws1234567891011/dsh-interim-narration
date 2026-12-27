@@ -41,6 +41,7 @@ const emptyValue = empty.value ?? {}
 const VOLATILE_FIELDS = [
   'enabled',
   'liveProgress',
+  'longWaitProgress',
   'style',
   'contract',
   'maxSentences',
@@ -61,9 +62,11 @@ for (const field of VOLATILE_FIELDS) {
 }
 
 // A saved value flows through the same schema the settings page writes with.
-const saved = standard.validate({ style: 'verbose', maxSentences: 4, liveProgress: false }).value
+const saved = standard.validate({ style: 'verbose', maxSentences: 4, liveProgress: false, longWaitProgress: true }).value
 assert.equal(emptyValue.liveProgress.get(), true)
+assert.equal(emptyValue.longWaitProgress.get(), false)
 assert.equal(saved.liveProgress.get(), false)
+assert.equal(saved.longWaitProgress.get(), true, 'disabling the strip preserves the long wait preference')
 assert.equal(saved.style.get(), 'verbose')
 assert.equal(saved.maxSentences.get(), 4)
 
@@ -72,7 +75,7 @@ assert.equal(saved.maxSentences.get(), 4)
 const restored = new Schema(JSON.parse(JSON.stringify(mod.Config.toJSON())))
 for (const schema of [standard, restored['~standard']]) {
   for (const bad of [
-    { minToolCalls: 11 }, { maxSentences: 11 }, { escalateAfter: 0 },
+    { minToolCalls: 11 }, { maxSentences: 11 }, { escalateAfter: 0 }, { longWaitProgress: 'on' },
     { style: 'detailed' }, { contract: 'lean' }, { subagents: 'disabled' },
     { language: '' }, { language: '  \t\n' },
   ]) {
@@ -80,6 +83,7 @@ for (const schema of [standard, restored['~standard']]) {
     assert.throws(() => core.resolveConfig(bad), `resolveConfig must reject ${JSON.stringify(bad)}`)
   }
   for (const [field, choices] of Object.entries({
+    longWaitProgress: [true, false],
     style: core.STYLES, contract: core.CONTRACTS, subagents: core.SUBAGENT_MODES,
     language: ['auto', 'zh', 'en', 'en-US', ' zh-Hans ', 'fr'],
   })) {

@@ -48,6 +48,7 @@ const snapshot = {
   value: {
     enabled: true,
     liveProgress: true,
+    longWaitProgress: false,
     style: 'standard',
     contract: 'full',
     maxSentences: 0,
@@ -319,6 +320,18 @@ for (const lang of ['zh', 'en']) {
     assert.equal(input('previewSteps').disabled, true)
   }
   const active = controls({ announcePlan: false, minToolCalls: 10, escalateAfter: 4 })
+  const wait = active('longWaitProgress')
+  assert.equal(wait.checked, false)
+  assert.equal(wait.disabled, false)
+  assert.match(wait['aria-label'], /30/)
+  assert.match(wait['aria-description'], lang === 'zh' ? /助手响应/ : /assistant/i)
+  for (const off of ['enabled', 'liveProgress']) {
+    const saved = controls({ [off]: false, longWaitProgress: true })('longWaitProgress')
+    assert.equal(saved.disabled, true)
+    assert.equal(saved.checked, true)
+    assert.ok(saved['aria-description'].includes(t(off === 'enabled' ? 'progressDisabled' : 'needsProgress')))
+  }
+  assert.equal(controls({ reminder: false, enforce: false })('longWaitProgress').disabled, false)
   assert.match(active('enforce')['aria-description'], lang === 'zh' ? /缓存/ : /cache/i)
   assert.match(active('enforce')['aria-description'], lang === 'zh' ? /恢复汇报.*支持的接口/ : /progress resumes.*supported routes/i)
   assert.doesNotMatch(controls({ reminder: false })('enforce')['aria-description'], /缓存|cache/i)
@@ -959,6 +972,60 @@ chatScope.mutate = originalChatMutate
     current = { ...current, value: { ...current.value, style: 'standard' }, user: {} }
     refresh()
     assert.ok(!render().notices.includes('interimNarration.saved'), 'a reused revision cannot keep stale success feedback')
+
+    // The dependent switch is a draft until Save. It retains its preference
+    // when the parent is disabled and never rewrites unrelated fields.
+    const beforeWait = writes.length
+    render().field('longWaitProgress').onChange({ currentTarget: { checked: true } })
+    render().field('liveProgress').onChange({ currentTarget: { checked: false } })
+    assert.equal(render().field('longWaitProgress').checked, true)
+    assert.equal(render().reset('longWaitProgress').disabled, true)
+    render().field('liveProgress').onChange({ currentTarget: { checked: true } })
+    assert.equal(writes.length, beforeWait)
+    const waiting = render().button('save').onClick()
+    assert.deepEqual(writes.at(-1), { revision: current.revision, ops: [{ op: 'set', path: ['longWaitProgress'], value: true }] })
+    current = { ...current, revision: current.revision + 1, user: { longWaitProgress: true },
+      value: { ...current.value, longWaitProgress: true } }
+    refresh()
+    finish(true)
+    await waiting
+    assert.ok(render().notices.includes('interimNarration.saved'))
+
+    // An older Host can reconnect while a reset is in flight. Absence of the
+    // field isn't confirmation. Never send an unknown path, even for unset.
+    const live = current
+    const { longWaitProgress, ...legacy } = live.value
+    const clearing = render().reset('longWaitProgress').onClick()
+    assert.deepEqual(writes.at(-1).ops, [{ op: 'unset', path: ['longWaitProgress'] }])
+    current = { ...live, value: legacy, user: {} }
+    refresh()
+    finish(true)
+    await clearing
+    assert.ok(render().notices.includes('interimNarration.narrationUnconfirmed'))
+    assert.doesNotMatch(render().text, /longWaitProgress/)
+    for (const action of ['resetAll', 'resetPage']) {
+      const resetting = render().button(action).onClick()
+      const keys = writes.at(-1).ops.map(op => op.path[0])
+      assert.ok(keys.includes('liveProgress') && !keys.includes('longWaitProgress'))
+      finish(true)
+      await resetting
+    }
+    current = live
+    refresh()
+    render().field('longWaitProgress').onChange({ currentTarget: { checked: false } })
+    render().field('style').onChange({ currentTarget: { value: 'concise' } })
+    const pendingFrame = render()
+    current = { ...live, value: legacy, user: {} }
+    refresh()
+    const countBeforeReconnect = writes.length
+    await pendingFrame.button('save').onClick()
+    assert.equal(writes.length, countBeforeReconnect)
+    assert.equal(render().button('save').disabled, true)
+    render().button('keepSupportedEdits').onClick()
+    const compatible = render().button('save').onClick()
+    assert.deepEqual(writes.at(-1).ops, [{ op: 'set', path: ['style'], value: 'concise' }])
+    finish(false)
+    await compatible
   } finally {
     for (const cleanup of cleanups) cleanup()
     Object.assign(react, hooks)
@@ -1030,6 +1097,7 @@ assert.ok(
   calls.some(([k, ops]) => k === 'mutate' && JSON.stringify(ops) === JSON.stringify([
     { op: 'unset', path: ['enabled'] },
     { op: 'unset', path: ['liveProgress'] },
+    { op: 'unset', path: ['longWaitProgress'] },
     { op: 'unset', path: ['style'] },
     { op: 'unset', path: ['contract'] },
     { op: 'unset', path: ['maxSentences'] },
@@ -1434,6 +1502,16 @@ control.close()
   assert.equal(visible({ reminder: false, enforce: false }), true)
   assert.equal(visible({ enabled: false }), false)
   assert.equal(visible({ liveProgress: false }), false)
+  const narrated = { ...row, narrated: true, graceStartedAt: null }
+  assert.equal(visible({}, narrated), false, 'narrated batches remain hidden by default')
+  assert.equal(visible({ longWaitProgress: true }, narrated), true, 'opted-in batches can start the long wait timer')
+  for (const changes of [{ enabled: false }, { liveProgress: false }, { longWaitProgress: 'yes' }]) {
+    assert.equal(visible({ longWaitProgress: true, ...changes }, narrated), false)
+  }
+  assert.equal(visible({ longWaitProgress: true }, { ...narrated, narrated: undefined }), false)
+  assert.equal(visible({ longWaitProgress: true }, { ...narrated, done: 1, cancelled: 1 }), true)
+  assert.equal(visible({ longWaitProgress: true }, { ...narrated, done: 2, cancelled: 1 }), false)
+  assert.equal(progressVisible(s, cfg({ longWaitProgress: true }), narrated, true), false)
   assert.equal(visible({ announcePlan: false, minToolCalls: 10 }), true)
   assert.equal(visible({ announcePlan: false, minToolCalls: 1 }), true)
   assert.equal(visible({}, { ...row, done: 3 }), false)
@@ -1839,6 +1917,73 @@ control.close()
       cleanup()
       assert.equal(pending.size, 0)
     }
+
+    // A note normally suppresses the strip. Opting in starts a new, per-batch
+    // 30s deadline independent of the quiet grace period and error shortcut.
+    const slow = { ...narrated, startedAt: now, categories: ['read', 'command'], pendingCounts: [1, 1] }
+    const partialError = { ...slow, done: 1, failed: 1, pendingCounts: [0, 1] }
+    const finished = { ...partialError, done: 2, pendingCounts: [0, 0] }
+    const stripFor = (batch, target = dock, overrides = {}) => {
+      const entry = target.Component({ ...props, useProjection: () => batch, ...overrides })
+      return entry && entry.type(entry.props)
+    }
+    assert.equal(stripFor(slow), null)
+    assert.equal(pending.size, 0)
+    snapshot.value.longWaitProgress = true
+    const quietKey = stripFor(fresh).props.key
+    const slowKey = stripFor(slow).props.key
+    assert.notEqual(slowKey, quietKey)
+    assert.equal(stripFor(partialError).props.key, slowKey)
+    assert.notEqual(stripFor({ ...slow, step: 2 }).props.key, slowKey)
+    assert.equal(stripFor({ ...fresh, step: 2 }).props.key, quietKey)
+    assert.equal(show(slow), null)
+    assert.deepEqual([...pending.keys()], [30000])
+    cleanup()
+    assert.equal(pending.size, 0, 'a reply before the long wait cancels the timer')
+    const offClock = { ...slow, startedAt: now - 120000 }
+    const far = batch => current({ useProjection: () => batch }, remoteDock)
+    assert.equal(far(offClock), null, 'remote wall time never fast-forwards the deadline')
+    assert.deepEqual([...pending.keys()], [30000])
+    cleanup()
+    now += 29999
+    for (const batch of [partialError, finished]) {
+      assert.equal(show(batch), null, 'an error or return cannot shorten the wait')
+      assert.deepEqual([...pending.keys()], [1])
+      cleanup()
+    }
+    assert.equal(far(offClock), null)
+    assert.deepEqual([...pending.keys()], [1], 'switching back preserves the observed wait')
+    now++
+    pending.get(1)()
+    assert.equal(nextValue, true)
+    cleanup()
+    for (const lang of ['zh', 'en']) {
+      const t = key => messages[lang][key]
+      const status = batch => {
+        const strip = current({ useProjection: () => batch, useMobile: () => true }, dock, t)
+        const live = findNodes(strip, n => n.props?.role === 'status')
+        assert.equal(live.length, 1)
+        assert.equal(findNodes(strip, n => n.type === 'progress' || typeof n.type === 'function').length, 0)
+        return JSON.stringify(live[0].children)
+      }
+      assert.match(status(slow), lang === 'zh' ? /2 次调用未返回/ : /2 pending/)
+      assert.match(status(partialError), lang === 'zh' ? /1 次报错.*命令执行 1 次/ : /Errors: 1.*Commands \(1\)/)
+      assert.ok(status(finished).includes(t('progressWaiting')))
+    }
+    assert.ok(far(offClock))
+    assert.ok(show({ ...partialError, failed: 0, cancelled: 1 }))
+    assert.equal(show({ ...finished, cancelled: 1 }), null)
+    assert.equal(stripFor(finished, dock, { useChat: select => select(modern()) }), null)
+    assert.ok(stripFor(finished, dock, { useChat: select => select(modern({ blocks: [streamText('我正在处理。')] })) }))
+    assert.equal(show({ ...slow, step: 2, startedAt: now }), null)
+    assert.deepEqual([...pending.keys()], [30000], 'a new narrated batch starts a fresh wait')
+    cleanup()
+    assert.equal(show({ ...fresh, step: 3, startedAt: now }), null)
+    assert.deepEqual([...pending.keys()], [500], 'returning to silence restarts the short grace window')
+    cleanup()
+    snapshot.value.longWaitProgress = false
+    assert.equal(show(finished), null)
+    assert.equal(pending.size, 0)
 
     // A fresh plugin instance starts with no remembered clocks. Revisit the
     // oldest of 64 sessions so the 65th must evict the second, not the first.

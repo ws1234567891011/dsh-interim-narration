@@ -34,6 +34,10 @@ As the assistant streams “Working on it” or “I’m working on it”, the s
 
 The strip is centered above the input. Consecutive batches without a note share one half-second delay. On wide screens, the elapsed label appears after 10 seconds. It measures the current batch only, including the wait for the assistant to respond.
 
+**The assistant said what it would do, then went quiet?** Under **Settings → Interim narration → Basics**, enable “Also show progress after 30 seconds for batches with a note” and save. This option is off by default and requires “Show tool progress”.
+
+For example, the assistant says it will check two spreadsheets and starts two calls. If one is still outstanding after 30 seconds, the strip shows “Returned 1/2 · 1 pending”. When both return it says “Waiting for the assistant”. A partial result does not restart the clock, and an error does not shorten the wait. If a call was cancelled, the strip clears when the other calls return. Each new batch with a note gets its own 30 seconds. Nothing is added to chat.
+
 Local Desktop normally counts from the start of the batch. In a browser (even through a localhost tunnel), or if a clock jump is detected, the page counts from when it first saw the batch. “Batch: at least 10s elapsed” is a lower bound, not a guess about the time before you connected. Switching sessions on the same page preserves timing for up to 64 recent sessions. Reloading the page or evicting an old entry starts a new observation.
 
 ## Screenshots
@@ -67,14 +71,15 @@ Refresh the page afterwards (Ctrl+R). There are three entries for the same page:
 
 ## Tuning
 
-Open **Settings → Interim narration** or **Plugins → `dsh-interim-narration` → Configure**. Saved narration settings take effect next turn. The Display tab changes DSH chat preferences immediately, without a separate Save step.
+Open **Settings → Interim narration** or **Plugins → `dsh-interim-narration` → Configure**. Save to update tool progress and the next reply’s instructions. The Display tab changes DSH chat preferences immediately, without a separate Save step.
 
 The fields you'll actually touch:
 
 | Field | Default | What it does |
 | --- | --- | --- |
 | `enabled` | on | Turn off both the narration instructions and the live strip |
-| `liveProgress` | on | Basics → Show tool progress when the assistant is quiet. Turning it off leaves written narration intact |
+| `liveProgress` | on | Basics → Show tool progress. Turning it off keeps written notes and preserves the preference below |
+| `longWaitProgress` | off | Also show progress if a batch with a note has no new reply after 30 seconds. Requires `liveProgress` |
 | `style` | standard | Progress note limit: concise 2 / standard 3 / verbose 5 sentences |
 | `contract` | full | Compact keeps the same cadence with fewer explanations and examples |
 | `maxSentences` | 0 | 0 follows the preset; 1–10 is a cap, not a target. A cap of one includes the opening |
@@ -111,7 +116,7 @@ The Display tab and `/narration` offer the same two presets. When DSH supports *
 
 1. **The chat folded it.** Compact and Standard collapse finished turns into "done, took 3m · 9 tool calls". Click that row, or use the button above.
 2. **The model didn't write a note.** Check the opening, reminder and escalation switches under Prompt. Using a stable prompt preset turns off escalation; you can turn it back on separately. Instructions cannot force a model to narrate. Tool activity above the input works independently and starts only after DSH records a tool batch.
-3. **There is no strip.** Batches with a note, direct answers and skipped subagents do not show one. A brief delay (about half a second, except for errors) prevents flicker. The short-task setting only affects written notes. Check both switches under Basics and save. Refresh the page if the interface and host versions differ after an upgrade.
+3. **There is no strip.** Direct answers and skipped subagents do not show one. Check “Enable interim narration” and “Show tool progress” under Basics and save. Silent batches appear after about half a second, immediately on error. Batches with a note require the separate 30-second option. The short-task setting only affects written notes. If the new switch is missing after an upgrade, refresh the page, then restart DSH if necessary.
 
 ## What it actually changes
 

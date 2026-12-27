@@ -174,6 +174,8 @@ for (const scenario of [
   { name: 'short-quiet', announcePlan: false, opening: '', escalate: false, narrated: false, inspection: 'next' },
   { name: 'mixed-quiet', announcePlan: false, opening: '', escalate: false, narrated: false, inspection: 'same' },
   { name: 'already-narrated', announcePlan: true, opening: 'Checking with a helper.', escalate: false, narrated: true },
+  { name: 'mixed-narrated', announcePlan: true, opening: 'Checking with a helper.', escalate: false,
+    narrated: true, inspection: 'same', longWaitProgress: true },
 ]) {
   const started = Date.now()
   const profile = `${PROFILE_PREFIX}-${Date.now().toString(36)}`
@@ -228,6 +230,7 @@ for (const scenario of [
       '      name: dsh-interim-narration',
       '      config:',
       '        enabled: true',
+      ...(scenario.longWaitProgress ? ['        longWaitProgress: true'] : []),
       '        language: zh',
       `        announcePlan: ${scenario.announcePlan}`,
       '        maxSentences: 1',
