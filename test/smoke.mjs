@@ -1728,12 +1728,13 @@ test('cancellation settles only its own call and cannot reveal the strip as a fa
   assert.equal(progress.apply(stopped, abort('a', 'ABORTED')), stopped)
   const restored = progress.stateSchema.parse(JSON.parse(JSON.stringify(stopped)))
   const skipped = progress.apply(restored, abort('b', 'ABORTED_BEFORE_DISPATCH'))
-  assert.deepEqual(skipped.pending, ['c'])
+  assert.deepEqual(skipped.pending, [{ id: 'c', kind: 'read' }])
+  assert.deepEqual(viewOf(skipped).pendingCounts, [1])
   assert.equal(viewOf(skipped).cancelled, 2)
   assert.equal(viewOf(skipped).graceStartedAt, 1000)
   assert.doesNotMatch(JSON.stringify(skipped), /private|AbortError|ABORTED/)
   const finished = progress.apply(skipped, resultEvent('c', { error: { name: 'TimeoutError', code: 'TIMEOUT' } }))
-  assert.deepEqual(viewOf(finished), { ...viewOf(skipped), done: 3, failed: 1, graceStartedAt: null })
+  assert.deepEqual(viewOf(finished), { ...viewOf(skipped), pendingCounts: [0], done: 3, failed: 1, graceStartedAt: null })
   assert.throws(() => progress.wire.viewSchema.parse({ ...viewOf(finished), cancelled: 3 }))
   assert.equal(viewOf(progress.apply(finished, batchEvent([call('d')], { step: 2 }))).cancelled, 0)
   assert.equal(viewOf(progress.apply(skipped, progressEvent('turn/end'))), null)
@@ -1760,25 +1761,71 @@ test('parallel results are matched once by call id and step, not by completion o
   const begin = batchEvent([call('a'), call('b'), call('c', 'grep')])
   const first = progress.apply(startProgress(), begin)
   const initial = viewOf(first)
-  assert.deepEqual(initial, { turn: 1, step: 1, categories: ['read', 'find'], total: 3, done: 0, failed: 0, cancelled: 0,
+  assert.deepEqual(initial, { turn: 1, step: 1, categories: ['read', 'find'], pendingCounts: [2, 1], total: 3, done: 0, failed: 0, cancelled: 0,
     narrated: false, turnTotal: 3, startedAt: 1000, graceStartedAt: 1000, previous: null })
   assert.equal(progress.apply(first, begin), first)
   const second = progress.apply(first, resultEvent('b', { error: { code: 'FAILED' } }))
   assert.equal(viewOf(first), initial)
   assert.equal(initial.done, 0, 'the previous snapshot must stay unchanged')
-  assert.deepEqual(viewOf(second), { ...initial, done: 1, failed: 1, graceStartedAt: null })
+  assert.deepEqual(viewOf(second), { ...initial, pendingCounts: [1, 1], done: 1, failed: 1, graceStartedAt: null })
   for (const ignored of [resultEvent('b'), resultEvent('foreign'), resultEvent('a', { turn: 2 }),
     resultEvent('a', { step: 2 }), progressEvent('tool/call', { callId: 'a' }), progressEvent('user/message')]) {
     assert.equal(progress.apply(second, ignored), second, 'unrelated events keep object identity')
   }
   const third = progress.apply(second, resultEvent('c', { message: { source: { callId: 'c' }, isError: true } }))
+  assert.deepEqual(viewOf(third).pendingCounts, [1, 0])
   const last = progress.apply(third, resultEvent('a'))
-  assert.deepEqual(viewOf(last), { ...initial, done: 3, failed: 2, graceStartedAt: null })
+  assert.deepEqual(viewOf(last), { ...initial, pendingCounts: [0, 0], done: 3, failed: 2, graceStartedAt: null })
   assert.equal(progress.apply(last, progressEvent('step/end')), last, 'keep results during the next model wait')
   const next = progress.apply(last, batchEvent([call('a', 'pwsh')], { step: 2 }))
   assert.equal(viewOf(next).turnTotal, 4)
   assert.equal(viewOf(next).done, 0)
   assert.equal(progress.apply(next, resultEvent('a')), next, 'a delayed result cannot settle the next batch')
+})
+
+test('outstanding kinds stay aligned through mixed results, checkpoints and unknown tools', () => {
+  const first = progress.apply(startProgress(), batchEvent([
+    call('private-a', 'secret-tool'), call('private-b', 'read_image'), call('private-c', 'grep'),
+    call('private-d', 'read'), call('private-e', 'pwsh'), call('private-f', 'unlisted-tool'),
+  ]))
+  const kinds = ['read', 'find', 'command', 'other']
+  const steps = [
+    ['c', [2, 0, 1, 2], { error: { name: 'AbortError', code: 'ABORTED' } }],
+    ['d', [1, 0, 1, 2], { error: { code: 'TIMEOUT' } }],
+    ['a', [1, 0, 1, 1]], ['f', [1, 0, 1, 0]], ['b', [0, 0, 1, 0]], ['e', [0, 0, 0, 0]],
+  ]
+  let state = first
+  for (const [id, counts, extra] of steps) {
+    const event = resultEvent(`private-${id}`, extra)
+    const restored = progress.stateSchema.parse(JSON.parse(JSON.stringify(state)))
+    const next = progress.apply(restored, event)
+    assert.deepEqual(next, progress.apply(state, event))
+    assert.equal(progress.apply(next, event), next)
+    const view = viewOf(next)
+    assert.deepEqual(view.categories, kinds)
+    assert.deepEqual(view.pendingCounts, counts)
+    assert.doesNotMatch(JSON.stringify(view), /private|secret|unlisted|read_image|grep|pwsh/)
+    state = next
+  }
+  assert.deepEqual(viewOf(first).pendingCounts, [2, 1, 1, 2], 'old snapshots are immutable')
+  assert.equal(viewOf(state).cancelled, 1)
+  assert.equal(viewOf(state).failed, 1)
+  const nextView = viewOf(progress.apply(state, batchEvent([call('next')], { step: 2 })))
+  assert.deepEqual(nextView.pendingCounts, [1])
+  assert.deepEqual(nextView.previous, { categories: kinds, total: 6, failed: 1, cancelled: 1 })
+})
+
+test('checkpoint and wire reject inconsistent, impossible and non-numeric pending counts', () => {
+  const first = progress.apply(startProgress(), batchEvent([call('a'), call('b'), call('c', 'grep')]))
+  const view = viewOf(first)
+  for (const pendingCounts of [null, [], [3], [2, 1, 0], [3, 0], [1, 1], [4, -1], [1.5, 1.5], ['2', 1], [, 3]]) {
+    assert.throws(() => progress.wire.viewSchema.parse({ ...view, pendingCounts }))
+  }
+  assert.throws(() => progress.stateSchema.parse({ ...first, view: { ...view, pendingCounts: [1, 2] } }))
+  for (const item of [{ id: 'a', kind: 'private' }, { id: 'a', kind: 'web' }, { id: 'b', kind: 'read' },
+    { id: '', kind: 'read' }, { id: 'a', kind: 'read', text: 'private' }, null]) {
+    assert.throws(() => progress.stateSchema.parse({ ...first, pending: [item, ...first.pending.slice(1)] }))
+  }
 })
 
 test('quiet batches carry only one completed anonymous summary and never cross a note or turn', () => {

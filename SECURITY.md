@@ -4,6 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
+| 1.9.x | ✅ |
 | 1.8.x | ✅ |
 | 1.7.x | ✅ |
 | 1.6.x | ✅ |
@@ -28,11 +29,11 @@ form. You can expect an initial reply within a few days.
   (`language: auto`) and to count silent tool steps. Host-injected `runtime-context` messages are
   ignored so far as the language decision is concerned. The language tracker does not retain message text.
 - The optional progress strip uses a **read-only session projection**. DSH can checkpoint its counters,
-  timestamps, predefined category codes, narration flag and pending call IDs. The strip receives the
-  current batch summary and, only for consecutive quiet batches, the preceding completed batch's category
-  codes and counts (total, failed and cancelled). It receives no call IDs, raw tool names, arguments,
-  output, paths or message text from the projection. The
-  projection is excluded from session list summaries. Switching the strip off hides it; it does not
+  timestamps, narration flag and pending call IDs paired with predefined category codes. The strip receives
+  the current batch summary, including pending counts by category. For consecutive quiet batches it also
+  receives the previous batch's category codes and counts (total, failed and cancelled). It receives no
+  call IDs, raw tool names, arguments, output, paths or message text from the projection.
+  The projection is excluded from session list summaries. Switching the strip off hides it; it does not
   disable the host's own event log or checkpointing. No additional model requests are made.
 - The page keeps timing markers for up to 64 sessions in memory, keyed by session ID. They contain
   batch identifiers and timing information, not messages or tool details. They are not saved to disk

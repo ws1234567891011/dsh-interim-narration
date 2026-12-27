@@ -1,6 +1,7 @@
 // Test-only Host plugin, copied into an isolated headless profile. Read the
 // registered wire projection, never the narration plugin's private state.
 import fs from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 
 export const name = 'narration-progress-probe'
 export const inject = ['sessionProjections']
@@ -13,25 +14,30 @@ const tools = [
 
 // Only constant phase labels and trusted field names may reach the report.
 // In particular, never serialize a rejected view, an event or a thrown error.
-function checkBatch(view, { tool, firstTime, ...batch }, phase) {
+function checkBatch(view, { calls, pending, firstTime, ...batch }) {
   if (view === null || typeof view !== 'object' || Array.isArray(view)) return 'missing batch'
   if (typeof view.narrated !== 'boolean') return 'invalid narrated'
-  if (!Array.isArray(view.categories) || view.categories.length !== 1 || view.categories[0] !== tool.category) return 'invalid categories'
+  const total = calls.length
+  const done = total - pending.size
   const prior = view.previous
-  if (batch.turnTotal === 1) {
+  if (batch.turnTotal === total) {
     if (prior !== null) return 'stale previous batch'
   } else if (!prior || Reflect.ownKeys(prior).length !== 4 || !Array.isArray(prior.categories) ||
       prior.categories.length !== 1 || prior.categories[0] !== tools[0].category || prior.total !== 1 ||
       prior.failed !== 0 || prior.cancelled !== 0) return 'invalid previous batch'
+  // Each scripted call has a distinct category. Preserve assistant call order
+  // even when the second result arrives first, including settled zero slots.
   const expected = {
-    ...batch, categories: view.categories, total: 1, previous: prior,
-    done: phase === 'result' ? 1 : 0, failed: 0, cancelled: 0,
+    ...batch, total, done, previous: prior, failed: 0, cancelled: 0,
+    categories: calls.map(tool => tool.category),
+    pendingCounts: calls.map(tool => pending.has(tool.id) ? 1 : 0),
     narrated: view.narrated, graceStartedAt: view.narrated ? null : firstTime,
   }
   if (Reflect.ownKeys(view).length !== Object.keys(expected).length) return 'unexpected wire fields'
   for (const [field, value] of Object.entries(expected)) {
-    if (!Object.hasOwn(view, field) || view[field] !== value) return `invalid ${field}`
+    if (!Object.hasOwn(view, field) || !isDeepStrictEqual(view[field], value)) return `invalid ${field}`
   }
+  const phase = !done ? 'batch' : pending.size ? 'partial' : 'result'
   return `${phase}:${view.narrated ? 'narrated' : 'quiet'}`
 }
 
@@ -53,20 +59,24 @@ export function apply(ctx, { reportFile }) {
     if (type === 'assistant/message') {
       const calls = data.message.content.filter(block => block.type === 'tool-call')
       if (!calls.length) return view === null ? 'final' : 'stale after final answer'
-      const turnTotal = (batch?.turnTotal ?? 0) + 1
-      const tool = tools[turnTotal - 1]
-      if (!tool || calls.length !== 1 || calls[0].name !== tool.name || calls[0].id !== tool.id) {
+      const offset = batch?.turnTotal ?? 0
+      const turnTotal = offset + calls.length
+      const expected = tools.slice(offset, turnTotal)
+      if (calls.length !== expected.length || expected.some((tool, i) => calls[i].name !== tool.name || calls[i].id !== tool.id)) {
         return 'unexpected tool batch'
       }
       // Step order is authoritative. Two commits may share a millisecond, or
       // the wall clock may have gone backwards during the first tool call.
       if (batch && data.step <= batch.step) return 'indistinct tool batches'
-      batch = { tool, turn, step: data.step, turnTotal, startedAt: time, firstTime: Math.min(batch?.firstTime ?? time, time) }
-      return checkBatch(view, batch, 'batch')
+      batch = {
+        calls: expected, pending: new Set(expected.map(tool => tool.id)), turn, step: data.step, turnTotal,
+        startedAt: time, firstTime: Math.min(batch?.firstTime ?? time, time),
+      }
+      return checkBatch(view, batch)
     }
-    if (!batch || data.step !== batch.step || data.message.toolCallId !== batch.tool.id ||
-        data.message.isError || data.error) return 'unexpected tool result'
-    return checkBatch(view, batch, 'result')
+    if (!batch || data.step !== batch.step || data.message.isError || data.error ||
+        !batch.pending.delete(data.message.toolCallId)) return 'unexpected tool result'
+    return checkBatch(view, batch)
   }
 
   ctx.on('session/event', (session, event) => {

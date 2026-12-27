@@ -1418,10 +1418,10 @@ control.close()
     useProjection(name) { assert.equal(name, PROGRESS_KEY); return progressProjection.wire.view(state) },
     useChat: selector => selector(partial([])),
   }
-  function current(overrides = {}, target = dock) {
+  function current(overrides = {}, target = dock, t) {
     const entry = target.Component({ ...props, ...overrides })
     const strip = entry && entry.type(entry.props)
-    return strip && strip.type(strip.props)
+    return strip && strip.type(t ? { ...strip.props, t } : strip.props)
   }
   const tool = (id, name = 'read') => ({ type: 'tool-call', id, name, arguments: 'DO_NOT_RENDER' })
   const note = { type: 'text', text: '已查到两份记录。' }
@@ -1445,6 +1445,7 @@ control.close()
   const legacy = { ...row }
   delete legacy.cancelled
   delete legacy.previous
+  delete legacy.pendingCounts
   assert.equal(visible({}, legacy), true, 'a host without the cancelled counter still works')
   assert.equal(visible({}, { ...row, total: NaN }), false)
   for (const graceStartedAt of [-1, 1.5, row.startedAt + 1, 'private']) {
@@ -1619,6 +1620,56 @@ control.close()
   assert.ok(current())
   msg(7, { type: 'text', text: 'OK!' })
   assert.equal(current(), null, 'even an acknowledgement is final once committed without a tool')
+  // A mixed batch must show what is still outstanding, even when the last
+  // tool was hidden by the two-label limit on the initial batch title.
+  msg(8, tool('prior-read'))
+  emit('tool/result', { step: 8, message: { toolCallId: 'prior-read' } })
+  const all = msg(9, tool('private-a'), tool('private-b', 'grep'), tool('private-c', 'pwsh'))
+  const pair = emit('tool/result', { step: 9, message: { toolCallId: 'private-b', isError: true } })
+  const last = emit('tool/result', { step: 9, message: { toolCallId: 'private-a', isError: true },
+    error: { name: 'AbortError', code: 'ABORTED' } })
+  const returned = emit('tool/result', { step: 9, message: { toolCallId: 'private-c' } })
+  for (const lang of ['zh', 'en']) {
+    const zh = lang === 'zh'
+    const t = key => messages[lang][key]
+    const labels = batch => progressLabels(t, batch)
+    assert.match(t('liveProgressHint'), zh ? /未返回.*类别/ : /categories.*pending/i)
+    assert.deepEqual(labels(all).pendingKinds, [])
+    assert.deepEqual(labels(one).pendingKinds, [], 'one kind already has an action label')
+    assert.deepEqual(labels(returned).pendingKinds, [])
+    assert.deepEqual(labels(pair).pendingKinds, zh ? ['文件读取 1 次', '命令执行 1 次'] : ['File reads (1)', 'Commands (1)'])
+    assert.deepEqual(labels(last).pendingKinds, zh ? ['命令执行 1 次'] : ['Commands (1)'])
+    assert.deepEqual(labels({ ...last, categories: ['read', 'find', 'other'] }).pendingKinds,
+      zh ? ['其他工具 1 次'] : ['Other tools (1)'])
+    const many = { ...pair, categories: ['read', 'find', 'web', 'command', 'other'],
+      total: 8, turnTotal: 9, pendingCounts: [0, 1, 2, 3, 1] }
+    assert.deepEqual(labels(many).pendingKinds, zh ? ['内容检索 1 次', '联网查询 2 次', '其余共 4 次']
+      : ['Search (1)', 'Web lookup (2)', 'Other calls (4)'])
+    for (const invalid of [undefined, null, 'private', [], [1], [0, 0, 0], [1, 0, 1], [2, 0, -1],
+      [0.5, 0.5, 0], [0, 0, '1'], [, 0, 1], [0, 0, 1, 0]]) {
+      const fallback = labels({ ...last, pendingCounts: invalid })
+      assert.deepEqual(fallback.pendingKinds, [])
+      assert.equal(fallback.phase, t('progressPending').replace('{count}', '1'))
+    }
+    for (const categories of [['read', 'read', 'web'], ['read', 'find', 'DO_NOT_RENDER']]) {
+      const fallback = labels({ ...last, categories })
+      assert.deepEqual(fallback.pendingKinds, [])
+      assert.doesNotMatch(JSON.stringify(fallback), /DO_NOT_RENDER/)
+    }
+    assert.deepEqual(labels({ ...pair, pendingCounts: [0, 0, 2] }).pendingKinds, [], 'too many zero categories')
+    for (const narrow of [true, false]) {
+      const strip = current({ useProjection: () => last, useMobile: () => narrow }, dock, t)
+      const live = findNodes(strip, n => n.props?.role === 'status')
+      assert.equal(live.length, 1)
+      assert.equal(live[0].props['aria-atomic'], true)
+      const status = JSON.stringify(live[0].children)
+      assert.match(status, zh ? /本批已返回 2\/3.*1 次报错.*1 次取消.*未返回：.*命令执行 1 次/
+        : /Returned 2\/3.*Errors: 1.*Cancelled: 1.*Pending:.*Commands \(1\)/)
+      assert.doesNotMatch(status, /文件读取|内容检索|File reads|Search|等待助手|Waiting for|成功|success/i)
+      assert.doesNotMatch(JSON.stringify(strip), /private-|DO_NOT_RENDER|pwsh|grep|undefined|\{count\}/)
+      assert.equal(findNodes(strip, n => n.type === 'progress').length, narrow ? 0 : 1)
+    }
+  }
   emit('turn/end')
   assert.equal(current(), null)
 

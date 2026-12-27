@@ -22,9 +22,11 @@ Those paragraphs are progress notes for you, not the model's private reasoning.
 
 **What if the assistant just calls tools without saying anything?** Since 1.4.0 a temporary strip above the input can show, for example:
 
-> Tool activity · Previous: File reads · 2 returned → Now: Search · Returned 2/3 · 1 pending · Errors: 1
+> Tool activity · Previous: File reads · 2 returned → Returned 2/3 · Errors: 1 · Pending: Commands (1)
 
-Two of three searches returned, one with an error. The fraction refers to the current batch, not the whole task. Cancellations count toward returns but are listed separately from errors. A command returning does not mean the tests passed.
+Two of the three calls in this batch returned, one with an error. The command is still pending. The fraction refers to the current batch, not the whole task. Cancellations count toward returns but are listed separately from errors. A command returning does not mean the tests passed.
+
+When a batch mixes tool categories, the first result reveals which categories are still pending and how many calls each has left. The strip names up to two. “Other calls (4)” means four additional calls, not four categories. Unrecognised tools appear as “Other tools”. Single-category batches and older plugins without a breakdown still show the pending total.
 
 Consecutive quiet batches show the previous batch's categories and counts alongside the current activity. Only the most recent fully returned batch is included, without paths or tool content. When all calls return without cancellations, the strip says “Waiting for the assistant”. A model retry keeps returned progress visible.
 

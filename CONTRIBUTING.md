@@ -27,6 +27,8 @@ npm test
 
 `npm run test:e2e`、`npm run test:e2e:subagent` 和 `npm run test:e2e:prefix` 通过真实 DSH 启动器访问本机模拟端点。可用 `DSH_CLI` 指定启动器；设置 `DSH_E2E_REQUIRED=1` 可避免因找不到 DSH 而跳过。三项均使用临时配置和模拟密钥，不需要真实模型额度。
 
+子代理测试中的 `mixed-quiet` 把 `subagent` 和 `list_agents` 放在同一批。探针按结果的调用 ID 核对进度：`pendingCounts` 与 `categories` 顺序一致，从 `[1, 1]` 变成 `[0, 1]` 或 `[1, 0]`，最后是 `[0, 0]`；最终回答会清空进度。调用 ID 不出现在客户端视图中。`short-quiet` 则把两个工具放在相邻批次，检查上批摘要不夹带当前批的待返回计数。
+
 前缀测试覆盖 `openai-completions`、`openai-responses` 和 `anthropic-messages`。每种接口分别开关加压，跑持续静默、恢复汇报后再次静默两种场景，共 12 组。每组用中文提示词，分 13 批调用 `list_agents`，再给最终答案。
 
 - 关闭加压：14 次请求都没有新提醒。开启加压：两种场景都在第 1、4 批后追加提醒。只有 Messages 模拟接口声明 `supportsMidConvoSystemMessages: true`，且只在恢复场景的第 8 批后多一次。第 7 批的「我正在处理」不能算有效进展，第 9 批恢复后不再追加。

@@ -66,11 +66,17 @@ function requestFacts(body, parentTask, opening) {
 }
 
 /** Start an OpenAI-compatible mock that lets the parent call the subagent tool. */
-async function startMock(parentTask, { opening, twoBatches }) {
+async function startMock(parentTask, { opening, inspection }) {
   const requests = []
-  const batches = [{ name: 'subagent', arguments: JSON.stringify({ description: 'probe child', prompt: childTask }) }]
-  // A read-only second tool changes category without starting another child.
-  if (twoBatches) batches.push({ name: 'list_agents', arguments: '{}' })
+  const delegate = {
+    id: 'call_probe_1', function: { name: 'subagent', arguments: JSON.stringify({ description: 'probe child', prompt: childTask }) },
+  }
+  // Change category without starting another child. Keep the same call IDs
+  // whether both calls share an assistant message or use consecutive steps.
+  const inspect = { id: 'call_probe_2', function: { name: 'list_agents', arguments: '{}' } }
+  const batches = [[delegate]]
+  if (inspection === 'same') batches[0].push(inspect)
+  if (inspection === 'next') batches.push([inspect])
   let parentRequests = 0
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -98,35 +104,20 @@ async function startMock(parentTask, { opening, twoBatches }) {
     const base = { id: `chatcmpl-mock-${requests.length}`, object: 'chat.completion.chunk', created, model: body?.model ?? 'mock-model' }
     const { parent } = facts
     if (parent) parentRequests += 1
-    const tool = parent && batches[parentRequests - 1]
+    const batch = parent && batches[parentRequests - 1]
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
-    if (tool) {
+    if (batch) {
       const note = parentRequests === 1 ? opening : ''
       if (note) {
         res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: note }, finish_reason: null }] }))
       }
-      res.write(
-        sseChunk({
-          ...base,
-          choices: [
-            {
-              index: 0,
-              delta: {
-                ...(!note && { role: 'assistant' }),
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: `call_probe_${parentRequests}`,
-                    type: 'function',
-                    function: tool,
-                  },
-                ],
-              },
-              finish_reason: null,
-            },
-          ],
-        }),
-      )
+      for (const [index, call] of batch.entries()) {
+        const delta = {
+          ...(!note && index === 0 && { role: 'assistant' }),
+          tool_calls: [{ index, type: 'function', ...call }],
+        }
+        res.write(sseChunk({ ...base, choices: [{ index: 0, delta, finish_reason: null }] }))
+      }
       res.write(sseChunk({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }))
       res.write('data: [DONE]\n\n')
       res.end()
@@ -153,11 +144,13 @@ function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
 
-function assertProgress(reportFile, { narrated, twoBatches }) {
+function assertProgress(reportFile, { narrated, inspection }) {
   assert(fs.existsSync(reportFile), 'the projection probe never observed a parent event')
   const phases = fs.readFileSync(reportFile, 'utf8').trim().split('\n')
   const note = narrated ? 'narrated' : 'quiet'
-  const batches = `batch:${note} result:${note}` + (twoBatches ? ' batch:quiet result:quiet' : '')
+  const partial = inspection === 'same' ? ` partial:${note}` : ''
+  const next = inspection === 'next' ? ' batch:quiet result:quiet' : ''
+  const batches = `batch:${note}${partial} result:${note}${next}`
   // A later child-completion notification can cause another text-only answer.
   // Require all tool batches in the first turn, and explicit clearing thereafter.
   const timeline = new RegExp(`^start ${batches} final( final)* end( start final( final)* end)*$`)
@@ -178,7 +171,8 @@ for (const scenario of [
   { name: 'ack-only', announcePlan: true, opening: 'OK!', escalate: true, narrated: false },
   { name: 'filler-only', announcePlan: true, opening: 'OK, now the next part.', escalate: true, narrated: false },
   { name: 'emoji-and-transition', announcePlan: true, opening: '好的 👍，继续。', escalate: true, narrated: false },
-  { name: 'short-quiet', announcePlan: false, opening: '', escalate: false, narrated: false, twoBatches: true },
+  { name: 'short-quiet', announcePlan: false, opening: '', escalate: false, narrated: false, inspection: 'next' },
+  { name: 'mixed-quiet', announcePlan: false, opening: '', escalate: false, narrated: false, inspection: 'same' },
   { name: 'already-narrated', announcePlan: true, opening: 'Checking with a helper.', escalate: false, narrated: true },
 ]) {
   const started = Date.now()
@@ -191,7 +185,9 @@ for (const scenario of [
   let mock
 
   try {
-    const parentTask = `Call the subagent tool once${scenario.twoBatches ? ', then call list_agents' : ''}, then reply with exactly: DONE`
+    const inspection = scenario.inspection === 'next' ? ', then call list_agents'
+      : scenario.inspection === 'same' ? ' and call list_agents in the same batch' : ''
+    const parentTask = `Call the subagent tool once${inspection}, then reply with exactly: DONE`
     mock = await startMock(parentTask, scenario)
     console.log(`e2e-subagent: ${scenario.name} profile=${profile} mock=http://127.0.0.1:${mock.port}`)
 
@@ -274,8 +270,10 @@ for (const scenario of [
     assert(initial.sentenceCap, 'host ignored the one-sentence cap')
     assert(initial.finalGuidance, 'missing standalone final-answer guidance')
     assert(after.toolReturned, 'the second parent request must follow the probe tool result')
-    if (scenario.twoBatches) {
+    if (scenario.inspection === 'next') {
       assert(!after.inspectionReturned && parentRequests[2]?.inspectionReturned, 'expected a separate list_agents round trip')
+    } else if (scenario.inspection === 'same') {
+      assert(after.inspectionReturned, 'both tool results must reach the same second parent request')
     }
     if (scenario.opening) {
       assert(after.openingSent, 'the scripted progress note must reach the next request as assistant text')
@@ -288,10 +286,12 @@ for (const scenario of [
     const logText = fs.readFileSync(logFile, 'utf8')
     assert(/mounted order=\d+.*subagents=skip/.test(logText), 'debug log does not show subagents=skip')
 
+    const projection = scenario.inspection === 'same' ? 'delegate+inspect:0→1→2'
+      : scenario.inspection === 'next' ? 'delegate:0→1→inspect:0→1' : 'delegate:0→1'
     console.log(
       `e2e-subagent: PASS (${((Date.now() - started) / 1000).toFixed(1)}s) ` +
         `parentRequests=${parentRequests.length} childRequests=${childRequests.length} requests=${mock.requests.length} ` +
-        `projection=delegate:0→1→${scenario.twoBatches ? 'inspect:0→1→' : ''}clear narrated=${scenario.narrated}`,
+        `projection=${projection}→clear narrated=${scenario.narrated}`,
     )
   } catch (error) {
     console.error(`e2e-subagent: FAIL - ${error instanceof Error ? error.message : String(error)}`)
