@@ -85,6 +85,25 @@ const chatScope = {
   mutate: async (ops, revision) => calls.push(['chat-mutate', ops, revision]),
 }
 
+// The Settings mirror contains the serialized schema, not just overrides. A
+// reference can be zero. Resolve the designated root, not an arbitrary dict.
+function chatSchema(replies) {
+  return { uid: 7, refs: {
+    0: { type: 'string' }, 1: { type: 'string' }, 2: { type: 'string' },
+    3: { type: 'object', dict: { foldedReplies: 0 } },
+    7: { type: 'object', dict: { transcriptView: 1, collapseTiming: 2, ...(replies ? { foldedReplies: 0 } : {}) } },
+  } }
+}
+const chatView = { ns: 'ui-chat', revision: 7, schema: chatSchema(true) }
+const mirrorState = { status: 'ready', error: null, view: { writable: true, namespaces: [
+  { ns: 'unrelated', revision: 7, schema: chatSchema(true) }, chatView,
+] } }
+const mirrorListeners = new Set()
+const mirror = {
+  getSnapshot: () => mirrorState,
+  subscribe(listener) { mirrorListeners.add(listener); return () => mirrorListeners.delete(listener) },
+}
+
 const registered = {}
 let messages
 const commandRegistrations = []
@@ -123,6 +142,7 @@ const ctx = {
     },
   },
   configForms: {
+    describe: () => mirror,
     get: (ns) => {
       calls.push(['configForms.get', ns])
       return ns === 'ui-chat' ? chatScope : scope
@@ -406,7 +426,7 @@ for (const [language, displayed] of [['en-US', 'en'], [' zh-Hans ', 'zh'], ['fr'
   assert.equal(languageSelect.props.value, displayed)
   assert.equal(value.language, language, 'rendering a locale alias must not normalize the saved value')
 }
-chatSelects[0].props.onChange({ currentTarget: { value: 'verbose' } })
+await chatSelects[0].props.onChange({ currentTarget: { value: 'verbose' } })
 assert.ok(
   calls.some(([k, ops, rev]) => k === 'chat-mutate' && rev === 7 && JSON.stringify(ops) === JSON.stringify([
     { op: 'set', path: ['transcriptView'], value: 'verbose' },
@@ -429,14 +449,14 @@ const maxSentencesInput = findNodes(
 )[0]
 assert.ok(maxSentencesInput, 'the sentence budget input must allow 0 (follow the preset)')
 
-// The presets write both display fields in one save: folded by default, and a
+// The presets write all supported display fields in one save: folded by default, and a
 // second button for the fully-expanded mode.
 const collapseButton = findNodes(
   container,
   (node) => node.type === 'button' && String(node.children?.[0] ?? '').endsWith('presetCollapse'),
 )[0]
 assert.ok(collapseButton, 'collapse preset button must exist')
-collapseButton.props.onClick()
+await collapseButton.props.onClick()
 assert.ok(
   calls.some(([k, ops]) =>
     k === 'chat-mutate' &&
@@ -454,7 +474,7 @@ const expandButton = findNodes(
   (node) => node.type === 'button' && String(node.children?.[0] ?? '').endsWith('presetExpand'),
 )[0]
 assert.ok(expandButton, 'expand preset button must exist')
-expandButton.props.onClick()
+await expandButton.props.onClick()
 assert.ok(
   calls.some(([k, ops]) =>
     k === 'chat-mutate' &&
@@ -625,7 +645,7 @@ assert.equal(subagentSelects[0].props.value, 'inherit', 'subagents default to in
 
 const pageResetButtons = findNodes(
   container,
-  (node) => node.type === 'button' && String(node.children?.[0] ?? '').endsWith('resetPage'),
+  (node) => node.type === 'button' && /\.(resetPage|resetDisplay)$/.test(node.children?.[0]),
 )
 assert.ok(pageResetButtons.length >= 4, 'each tab page must offer its own reset button')
 await pageResetButtons[0].props.onClick()
@@ -650,6 +670,148 @@ assert.ok(
   ])),
   'display reset must restore inheritance without assuming desktop and browser defaults are the same',
 )
+
+// On 0.2.1 a single unknown path causes rejection of the whole write, even
+// when the operation is unset. Both entry points must use the same contract.
+{
+  const original = { ...chatSnapshot }
+  const writes = []
+  const settings = () => {
+    const panel = rendered.type(rendered.props)
+    const display = findNodes(panel, node => node.props?.key === 'panel-display')[0]
+    const button = key => findNodes(display, n => n.type === 'button' && n.children?.[0] === `interimNarration.${key}`)[0]
+    return { text: JSON.stringify(display), selects: findNodes(display, n => n.type === 'select'), button }
+  }
+  const displayMenu = async () => (await command.ui.options()).filter(row => row.group.name === 'display')
+  const [modernPick] = await displayMenu()
+  const expectedKeys = ['transcriptView', 'collapseTiming']
+  try {
+    chatScope.mutate = async (ops, revision) => {
+      writes.push({ ops, revision })
+      return ops.every(op => expectedKeys.includes(op.path[0]))
+    }
+    chatView.schema = chatSchema(false)
+    chatSnapshot.value = { collapseTiming: 'completion', transcriptView: 'standard' }
+    const old = settings()
+    assert.deepEqual(old.selects.map(n => n.props.value), ['standard', 'completion'])
+    assert.match(old.text, /visibilityStepsOnly/)
+    assert.doesNotMatch(old.text, /foldedReplies|repliesAll|repliesFinal|presetCollapseHint|presetExpandHint/)
+    const menu = await displayMenu()
+    assert.deepEqual(menu.map(n => n.label), ['interimNarration.commandDisplaySteps', 'interimNarration.commandDisplayVisible'])
+    assert.equal(menu[0].active, true)
+    assert.equal(writes.length, 0, 'inspection must not probe support with a write')
+    await assert.rejects(command.ui.onSelect(modernPick), /commandDisplayUnavailable/)
+    await collapseButton.props.onClick()
+    await pageResetButtons[2].props.onClick()
+    assert.equal(writes.length, 0, 'a previously open page or menu must not apply a different preset after reconnect')
+    for (const [index, key, values] of [
+      [0, 'presetCollapse', ['standard', 'completion']], [1, 'presetExpand', ['detailed', 'next-input']],
+    ]) {
+      await old.button(key).props.onClick()
+      await command.ui.onSelect(menu[index])
+      const expected = { ops: expectedKeys.map((field, i) => ({ op: 'set', path: [field], value: values[i] })), revision: 7 }
+      assert.deepEqual(writes.splice(0), [expected, expected], 'each pick is a single atomic two-field write')
+    }
+    await old.button('resetDisplay').props.onClick()
+    assert.deepEqual(writes.splice(0), [{ ops: expectedKeys.map(key => ({ op: 'unset', path: [key] })), revision: 7 }])
+    await old.selects[0].props.onChange({ currentTarget: { value: 'compact' } })
+    assert.deepEqual(writes.splice(0), [{ ops: [{ op: 'set', path: ['transcriptView'], value: 'compact' }], revision: 7 }])
+    chatView.schema = chatSchema(true)
+    chatSnapshot.value = {}
+    assert.equal(settings().selects[2].props.value, 'all', 'not overriding a supported field does not make it unsupported')
+    assert.equal((await displayMenu())[0].label, 'interimNarration.commandDisplayDefault')
+    await assert.rejects(command.ui.onSelect(menu[1]), /commandDisplayUnavailable/)
+    await old.button('resetDisplay').props.onClick()
+    assert.equal(writes.length, 0, 'never expand an old two-field action into a three-field write')
+    for (const state of ['stale', 'revision', 'invalid', 'dangling', 'read-only']) {
+      mirrorState.error = state === 'stale' ? 'private refresh failure' : null
+      chatView.revision = state === 'revision' ? 8 : 7
+      chatView.schema = state === 'invalid' ? { uid: 0, refs: {} } : chatSchema(true)
+      if (state === 'dangling') chatView.schema.refs[0] = null
+      mirrorState.view.writable = state !== 'read-only'
+      const blocked = settings()
+      assert.ok(blocked.selects.every(node => node.props.disabled), state)
+      assert.ok(blocked.button('resetDisplay').props.disabled, state)
+      assert.doesNotMatch(blocked.text, /visibilityStepsOnly|private refresh failure/)
+      assert.deepEqual(await displayMenu(), [], state)
+      await assert.rejects(command.ui.onSelect(modernPick), /commandDisplayUnavailable/)
+      await expandButton.props.onClick()
+      assert.equal(writes.length, 0, state)
+    }
+    for (const lang of ['zh', 'en']) {
+      for (const key of ['visibilityStepsOnly', 'visibilityUnverified', 'commandDisplaySteps', 'resetDisplay', 'visibilityUnconfirmed']) {
+        assert.ok(messages[lang][key], `${lang}: ${key}`)
+      }
+    }
+  } finally {
+    mirrorState.error = null
+    mirrorState.view.writable = true
+    chatView.schema = chatSchema(true)
+    chatView.revision = 7
+    Object.assign(chatSnapshot, original)
+    chatScope.mutate = originalChatMutate
+  }
+}
+
+// Observe a schema-only reconnect through the actual settings effect. A
+// second click while a save is pending cannot enqueue a reset or a retry.
+{
+  const hooks = { useState: react.useState, useEffect: react.useEffect }
+  const values = [], cleanups = []
+  let finish, attempts = 0
+  try {
+    react.useEffect = run => {
+      const dispose = run()
+      if (typeof dispose === 'function') cleanups.push(dispose)
+    }
+    react.useState = init => [hooks.useState(init)[0], value => values.push(value)]
+    const panel = rendered.type(rendered.props)
+    const button = key => findNodes(panel, n => n.type === 'button' && n.children?.[0] === `interimNarration.${key}`)[0]
+    assert.equal(mirrorListeners.size, 1)
+    chatScope.mutate = () => new Promise(resolve => { attempts++; finish = resolve })
+    const first = button('presetCollapse').props.onClick()
+    const other = button('resetDisplay').props.onClick()
+    assert.equal(attempts, 1)
+    chatView.schema = chatSchema(false)
+    for (const sync of mirrorListeners) sync()
+    assert.deepEqual(values.at(-1).fields, ['transcriptView', 'collapseTiming'])
+    finish(true)
+    await Promise.all([first, other])
+    assert.deepEqual(values.at(-1), { kind: 'error', message: 'visibilityUnconfirmed' })
+    chatView.schema = chatSchema(true)
+    for (const sync of mirrorListeners) sync()
+    assert.equal(values.at(-1).fields.length, 3)
+    chatScope.mutate = async () => { throw new Error('PRIVATE_TRANSPORT_DETAILS') }
+    await button('presetExpand').props.onClick()
+    assert.deepEqual(values.at(-1), { kind: 'error', message: 'visibilityUnconfirmed' })
+    chatScope.mutate = async () => false
+    await button('presetExpand').props.onClick()
+    assert.deepEqual(values.at(-1), { kind: 'error', message: 'writeRejected' })
+    chatScope.mutate = async () => true
+    await button('presetCollapse').props.onClick()
+    assert.deepEqual(values.at(-1), { kind: 'error', message: 'visibilityUnconfirmed' }, 'a superseded save must not claim success')
+    const before = chatSnapshot.value
+    try {
+      chatSnapshot.value = { transcriptView: 'standard', collapseTiming: 'completion', foldedReplies: 'final' }
+      await button('presetCollapse').props.onClick()
+      assert.equal(values.at(-1).success, 'visibilityPreset')
+      chatSnapshot.user = { transcriptView: 'standard' }
+      await button('resetDisplay').props.onClick()
+      assert.equal(values.at(-1).message, 'visibilityUnconfirmed', 'a reset must drop overrides, even those equal to defaults')
+    } finally {
+      chatSnapshot.value = before
+      delete chatSnapshot.user
+    }
+    await button('resetDisplay').props.onClick()
+    assert.equal(values.at(-1).success, 'visibilityReset')
+  } finally {
+    for (const cleanup of cleanups) cleanup()
+    Object.assign(react, hooks)
+    chatView.schema = chatSchema(true)
+    chatScope.mutate = originalChatMutate
+  }
+  assert.equal(mirrorListeners.size, 0, 'unmount releases the shared mirror subscription')
+}
 
 // --- v1.2.1: the number input is clamped, not just decorated ---------------
 // `min`/`max` are only HTML attributes; the host accepts any number the patch

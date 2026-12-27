@@ -61,7 +61,7 @@ Refresh the page afterwards (Ctrl+R). There are three entries for the same page:
 
 ## Tuning
 
-Open **Settings → Narration** (or Plugins → `dsh-interim-narration` → Configure — the same page). Saving takes effect on the next turn, no restart needed.
+Open **Settings → Interim narration** or **Plugins → `dsh-interim-narration` → Configure**. Saved narration settings take effect next turn. The Display tab changes DSH chat preferences immediately, without a separate Save step.
 
 The fields you'll actually touch:
 
@@ -89,14 +89,14 @@ Type `/narration` in the composer to pause or enable narration, change the level
 
 If you edit the configuration by hand, `style` accepts `concise`, `standard` or `verbose`. Use `verbose` for the longest notes; `detailed` is a chat display mode. Set `contract` to `full` or `compact`, `subagents` to `inherit` or `skip`, and use `auto` rather than a blank `language`. As of 1.4.5, invalid values are rejected on load or save. Correct the field named in the error.
 
-The Display tab offers two presets that apply immediately:
+The Display tab and `/narration` offer the same two presets. When DSH supports **Replies kept after collapse**:
 
 - **Recommended: fold after the answer** sets standard + after-the-answer + final-answer-only, so the process folds itself when the reply ends and only the final answer stays in the transcript;
 - **Keep the process visible** sets detailed + keep-open-until-next-message + all replies, for when you want to watch it work.
 
-The "Replies kept after collapse" setting is what DSH 0.2.2 added: *All replies* keeps the narration paragraphs between tool calls in the transcript, while *Final answer only* leaves just the answer once a turn folds. Both buttons write only when you click them, and never touch your settings on their own.
+**Missing the reply selector?** Some older builds, including DSH 0.2.1-rc.2, support only work-step display and collapse timing. Both presets still work, but cannot request *Final answer only*. The plugin reads the options DSH offers without making a test write.
 
-**Display → Reset this page** removes the display overrides. Without an inherited preference, Desktop uses Standard and the browser uses Detailed. To keep only the final answer, choose **Fold after the answer** rather than resetting the page.
+**Display → Restore inherited chat settings** clears just these display overrides, without applying a preset. Without an inherited preference, Desktop uses Standard and the browser uses Detailed. If the available options change on reconnect, reopen `/narration` before choosing again. If a change is unconfirmed, check the current values on Display before retrying.
 
 ## Why can't I see it sometimes?
 
@@ -144,7 +144,7 @@ On compatible legacy builds, explicitly enabling this option backs up and replac
 - The page uses horizontal tabs: Basics / Prompt / Display / Interjections / Advanced, showing one section at a time instead of a long column.
 - Switching tabs preserves drafts. Only opening Interjections or requesting a recheck reads the patch status.
 
-Since 1.0.1 both ship with the npm package and the GitHub release; each tab also has its own “Reset this page”, with “Reset everything” at the top-left.
+Basics, Prompt and Advanced can each be reset separately. **Reset narration settings** at the top resets all three without changing chat display preferences or the interjection patch.
 
 ## 1.1.0 additions
 
