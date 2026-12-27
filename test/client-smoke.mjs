@@ -352,6 +352,60 @@ const chatSelects = findNodes(
 )
 assert.equal(chatSelects.length, 1, 'expected the transcriptView select to render')
 assert.equal(chatSelects[0].props.value, 'standard', 'transcriptView select must show the current value')
+// Unset means "use this client's default", not "select the first option".
+// Inspect the same component as the existing display tests; never write defaults.
+{
+  const before = calls.length
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'dshDesktop')
+  const display = (state, desktop) => {
+    if (desktop) Object.defineProperty(globalThis, 'dshDesktop', { configurable: true, value: {} })
+    else delete globalThis.dshDesktop
+    const panel = rendered.type({ ...rendered.props, chatScope: {
+      ...chatScope, getSnapshot: () => ({ ...chatSnapshot, ...state }),
+    } })
+    const block = findNodes(panel, node => node.props?.key === 'visibility')[0]
+    const selects = findNodes(block, node => node.type === 'select')
+    const summary = findNodes(block, node => typeof node.children?.[0] === 'string' &&
+      node.children[0].startsWith('interimNarration.visibilityCurrent:'))[0]?.children[0]
+    return { selects, summary }
+  }
+  try {
+    for (const desktop of [true, false]) {
+      const expected = desktop ? 'standard' : 'detailed'
+      for (const [saved, mode] of [[undefined, expected], [null, expected], ['normal', 'detailed'],
+        ['expanded', 'detailed'], ['compact', 'compact'], ['verbose', 'verbose']]) {
+        const value = Object.freeze(saved === undefined ? {} : { transcriptView: saved })
+        const { selects, summary } = display({ value }, desktop)
+        assert.deepEqual(selects.map(n => n.props.value), [mode, 'completion', 'all'], `display ${saved} on desktop=${desktop}`)
+        const labels = selects.map(n => n.children.find(o => o.props.value === n.props.value).children[0])
+        assert.equal(summary, `interimNarration.visibilityCurrent: ${labels.join(' · ')}`)
+      }
+      const readOnly = display({ value: {}, writable: false }, desktop)
+      assert.equal(readOnly.selects[0].props.value, expected)
+      assert.ok(readOnly.selects.every(n => n.props.disabled))
+      for (const status of ['loading', 'unavailable']) {
+        const pending = display({ status, value: {} }, desktop)
+        assert.equal(pending.summary, undefined, 'an unavailable mirror has no current values')
+        assert.ok(pending.selects.every(n => n.props.disabled && n.props.value === '' &&
+          n.children.some(o => o.props.value === '' && o.props.disabled)))
+      }
+    }
+    assert.equal(calls.length, before, 'displaying defaults or legacy settings must never write overrides')
+    const current = display({ value: {} }, true)
+    current.selects[0].props.onChange({ currentTarget: { value: 'compact' } })
+    assert.deepEqual(calls.slice(before), [['chat-mutate', [{ op: 'set', path: ['transcriptView'], value: 'compact' }], 7]])
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'dshDesktop', original)
+    else delete globalThis.dshDesktop
+  }
+}
+for (const [language, displayed] of [['en-US', 'en'], [' zh-Hans ', 'zh'], ['fr', 'auto']]) {
+  const value = { ...snapshot.value, language }
+  const panel = rendered.type({ ...rendered.props, scope: { getSnapshot: () => ({ ...snapshot, value }) } })
+  const languageSelect = findNodes(panel, n => n.type === 'select' && n.props['aria-label'].endsWith('.language'))[0]
+  assert.equal(languageSelect.props.value, displayed)
+  assert.equal(value.language, language, 'rendering a locale alias must not normalize the saved value')
+}
 chatSelects[0].props.onChange({ currentTarget: { value: 'verbose' } })
 assert.ok(
   calls.some(([k, ops, rev]) => k === 'chat-mutate' && rev === 7 && JSON.stringify(ops) === JSON.stringify([
@@ -453,6 +507,9 @@ assert.equal(pause.label, 'interimNarration.commandTurnOff')
 assert.ok(commandRows.some((row) => row.id === 'display-visible'))
 assert.ok(commandRows.some((row) => row.id === 'display-default'))
 
+const beforeBadStyle = calls.length
+await assert.rejects(command.ui.onSelect({ id: 'style:detailed' }), /writeRejected/)
+assert.equal(calls.length, beforeBadStyle, 'never submit a stale or invalid style to the host')
 await command.ui.onSelect({ id: 'style:verbose' })
 assert.ok(
   calls.some(([k, ops, rev]) => k === 'mutate' && rev === 3 && JSON.stringify(ops) === JSON.stringify([

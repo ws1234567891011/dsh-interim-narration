@@ -13,6 +13,7 @@
  */
 
 import assert from 'node:assert/strict'
+import Schema from '@deepseek-ai/schemastery'
 
 const mod = await import('../lib/index.js')
 const core = await import('../lib/core.js')
@@ -66,11 +67,30 @@ assert.equal(saved.liveProgress.get(), false)
 assert.equal(saved.style.get(), 'verbose')
 assert.equal(saved.maxSentences.get(), 4)
 
-// The schema and the hand-rolled validator must agree on bounds; they have
-// drifted apart before (schema `max(10)` vs validator `<= 100`).
-for (const bad of [{ minToolCalls: 11 }, { maxSentences: 11 }, { escalateAfter: 0 }]) {
-  assert.ok(standard.validate(bad).issues, `Config must reject ${JSON.stringify(bad)}`)
-  assert.throws(() => core.resolveConfig(bad), `resolveConfig must reject ${JSON.stringify(bad)}`)
+// A config that the entry accepts must not silently disable both prompt sections.
+// Check the schema after a JSON round trip too: settings travel over the wire.
+const restored = new Schema(JSON.parse(JSON.stringify(mod.Config.toJSON())))
+for (const schema of [standard, restored['~standard']]) {
+  for (const bad of [
+    { minToolCalls: 11 }, { maxSentences: 11 }, { escalateAfter: 0 },
+    { style: 'detailed' }, { contract: 'lean' }, { subagents: 'disabled' },
+    { language: '' }, { language: '  \t\n' },
+  ]) {
+    assert.ok(schema.validate(bad).issues, `Config must reject ${JSON.stringify(bad)}`)
+    assert.throws(() => core.resolveConfig(bad), `resolveConfig must reject ${JSON.stringify(bad)}`)
+  }
+  for (const [field, choices] of Object.entries({
+    style: core.STYLES, contract: core.CONTRACTS, subagents: core.SUBAGENT_MODES,
+    language: ['auto', 'zh', 'en', 'en-US', ' zh-Hans ', 'fr'],
+  })) {
+    for (const value of choices) {
+      const result = schema.validate({ [field]: value })
+      assert.equal(result.issues, undefined, `${field}: ${value}`)
+      assert.equal(result.value[field].get(), value, 'valid values must stay live and unmodified')
+      const config = core.resolveConfig(core.plainValues(result.value))
+      assert.ok(core.buildPreview(config).text.length > 0)
+    }
+  }
 }
 
 console.log('entry smoke: all assertions passed')

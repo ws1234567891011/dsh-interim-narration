@@ -87,6 +87,8 @@ Type `/narration` in the composer to pause or enable narration, change the level
 
 `order`, `text`, `extra` and `logFile` are install-time options — edit `cordis.patch.yml` in your profile for those.
 
+If you edit the configuration by hand, `style` accepts `concise`, `standard` or `verbose`. Use `verbose` for the longest notes; `detailed` is a chat display mode. Set `contract` to `full` or `compact`, `subagents` to `inherit` or `skip`, and use `auto` rather than a blank `language`. As of 1.4.5, invalid values are rejected on load or save. Correct the field named in the error.
+
 The Display tab offers two presets that apply immediately:
 
 - **Recommended: fold after the answer** sets standard + after-the-answer + final-answer-only, so the process folds itself when the reply ends and only the final answer stays in the transcript;
@@ -94,9 +96,11 @@ The Display tab offers two presets that apply immediately:
 
 The "Replies kept after collapse" setting is what DSH 0.2.2 added: *All replies* keeps the narration paragraphs between tool calls in the transcript, while *Final answer only* leaves just the answer once a turn folds. Both buttons write only when you click them, and never touch your settings on their own.
 
+**Display → Reset this page** removes the display overrides. Without an inherited preference, Desktop uses Standard and the browser uses Detailed. To keep only the final answer, choose **Fold after the answer** rather than resetting the page.
+
 ## Why can't I see it sometimes?
 
-1. **The chat folded it.** The default compact/standard modes collapse finished turns into "done, took 3m · 9 tool calls". Click that row, or use the button above.
+1. **The chat folded it.** Compact and Standard collapse finished turns into "done, took 3m · 9 tool calls". Click that row, or use the button above.
 2. **The model didn't write a note.** Instructions cannot force a model to narrate. Tool progress works independently of the reminder. It starts only after DSH records a tool batch; it does not guess what the assistant will do next.
 3. **There is no strip.** Batches with a note, direct answers and skipped subagents do not show one. A brief delay (about half a second, except for errors) prevents flicker. The short-task setting only affects written notes. Check both switches under Basics and save. Refresh the page if the interface and host versions differ after an upgrade.
 
