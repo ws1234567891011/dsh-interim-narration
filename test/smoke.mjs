@@ -1783,36 +1783,52 @@ test('parallel results are matched once by call id and step, not by completion o
   assert.equal(progress.apply(next, resultEvent('a')), next, 'a delayed result cannot settle the next batch')
 })
 
-test('outstanding kinds stay aligned through mixed results, checkpoints and unknown tools', () => {
-  const first = progress.apply(startProgress(), batchEvent([
-    call('private-a', 'secret-tool'), call('private-b', 'read_image'), call('private-c', 'grep'),
-    call('private-d', 'read'), call('private-e', 'pwsh'), call('private-f', 'unlisted-tool'),
-  ]))
-  const kinds = ['read', 'find', 'command', 'other']
-  const steps = [
-    ['c', [2, 0, 1, 2], { error: { name: 'AbortError', code: 'ABORTED' } }],
-    ['d', [1, 0, 1, 2], { error: { code: 'TIMEOUT' } }],
-    ['a', [1, 0, 1, 1]], ['f', [1, 0, 1, 0]], ['b', [0, 0, 1, 0]], ['e', [0, 0, 0, 0]],
+test('all 720 result orders preserve mixed-batch counts across checkpoints and duplicate reports', () => {
+  const calls = [
+    { id: 'a', name: 'secret-tool', kind: 'other' },
+    { id: 'b', name: 'read_image', kind: 'read' },
+    { id: 'c', name: 'grep', kind: 'find', error: { name: 'AbortError', code: 'ABORTED' } },
+    { id: 'd', name: 'read', kind: 'read', error: { code: 'TIMEOUT' } },
+    { id: 'e', name: 'pwsh', kind: 'command' },
+    { id: 'f', name: 'unlisted-tool', kind: 'other' },
   ]
-  let state = first
-  for (const [id, counts, extra] of steps) {
-    const event = resultEvent(`private-${id}`, extra)
-    const restored = progress.stateSchema.parse(JSON.parse(JSON.stringify(state)))
-    const next = progress.apply(restored, event)
-    assert.deepEqual(next, progress.apply(state, event))
-    assert.equal(progress.apply(next, event), next)
-    const view = viewOf(next)
-    assert.deepEqual(view.categories, kinds)
-    assert.deepEqual(view.pendingCounts, counts)
+  const kinds = ['read', 'find', 'command', 'other']
+  const first = progress.apply(startProgress(), batchEvent(calls.map(({ id, name }) => call(`private-${id}`, name))))
+  let prefixes = 0, orders = 0
+
+  // Share common prefixes. Derive the oracle from the fixture, not the projection's pending list.
+  function visit(state, remaining, order) {
+    prefixes++
+    const view = viewOf(state)
+    assert.deepEqual(view.categories, kinds, order)
+    assert.deepEqual(view.pendingCounts, kinds.map(k => remaining.filter(c => c.kind === k).length), order)
+    assert.equal(view.done, order.length, order)
+    assert.equal(view.cancelled, Number(order.includes('c')), order)
+    assert.equal(view.failed, Number(order.includes('d')), order)
+    assert.equal(view.graceStartedAt, order.includes('d') ? null : 1000, order)
     assert.doesNotMatch(JSON.stringify(view), /private|secret|unlisted|read_image|grep|pwsh/)
-    state = next
+    const checkpoint = JSON.stringify(state)
+    const restored = progress.stateSchema.parse(JSON.parse(checkpoint))
+    assert.equal(viewOf(progress.apply(restored, progressEvent('turn/end'))), null, order)
+    if (!remaining.length) {
+      orders++
+      const next = viewOf(progress.apply(restored, batchEvent([call('next')], { step: 2 })))
+      assert.deepEqual(next.pendingCounts, [1], order)
+      assert.deepEqual(next.previous, { categories: kinds, total: 6, failed: 1, cancelled: 1 }, order)
+    }
+    for (const item of remaining) {
+      const event = resultEvent(`private-${item.id}`, item.error ? { error: item.error } : {})
+      const next = progress.apply(state, event)
+      const path = order + item.id
+      assert.deepEqual(progress.apply(restored, event), next, path)
+      assert.equal(progress.apply(next, event), next, path)
+      visit(next, remaining.filter(c => c !== item), path)
+    }
+    assert.equal(JSON.stringify(state), checkpoint, `mutated parent at ${order}`)
   }
-  assert.deepEqual(viewOf(first).pendingCounts, [2, 1, 1, 2], 'old snapshots are immutable')
-  assert.equal(viewOf(state).cancelled, 1)
-  assert.equal(viewOf(state).failed, 1)
-  const nextView = viewOf(progress.apply(state, batchEvent([call('next')], { step: 2 })))
-  assert.deepEqual(nextView.pendingCounts, [1])
-  assert.deepEqual(nextView.previous, { categories: kinds, total: 6, failed: 1, cancelled: 1 })
+  visit(first, calls, '')
+  assert.equal(orders, 720)
+  assert.equal(prefixes, 1957)
 })
 
 test('checkpoint and wire reject inconsistent, impossible and non-numeric pending counts', () => {
