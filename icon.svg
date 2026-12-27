@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <path d="M11 7.5h14a4 4 0 0 1 4 4V21a4 4 0 0 1-4 4h-8.5L10 29v-4.13A4 4 0 0 1 7 21v-9.5a4 4 0 0 1 4-4Z" fill="url(#narration-bubble)"/>
+  <path d="M12 13h12M12 17h7" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+  <path d="M12 21h2m3 0h2m3 0h2" stroke="#A4F6E5" stroke-width="2.25" stroke-linecap="round"/>
+  <defs>
+    <linearGradient id="narration-bubble" x1="8" y1="8" x2="25" y2="27" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#598DEE"/><stop offset="1" stop-color="#454AC3"/>
+    </linearGradient>
+  </defs>
+</svg>

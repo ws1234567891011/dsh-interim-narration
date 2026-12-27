@@ -232,6 +232,29 @@ assert.ok(rendered && typeof rendered.type === 'function', 'page view must rende
 const container = rendered.type(rendered.props)
 assert.equal(container.type, 'div', 'settings component must render a container element')
 
+// The default dark theme turns the brand fill nearly white. Check each entry
+// point, not a separate palette that could drift from the actual controls.
+for (const surface of [container, mainPage, sectionNode.type(sectionNode.props)]) {
+  const marked = findNodes(surface, n => n.children?.[0] === '✎' ||
+    (n.type === 'button' && String(n.children?.[0]).endsWith('presetCollapse')))
+  assert.equal(marked.length, 2)
+  for (const { props: { style } } of marked) {
+    assert.equal(style.color, 'var(--dsw-alias-bg-base)', 'the mark and primary action must invert with the brand')
+    assert.equal(style.background, 'var(--dsw-alias-brand-primary)')
+  }
+  assert.equal(surface.props.style.color, 'var(--dsw-alias-label-primary)')
+  const styled = findNodes(surface, n => n.props?.style).map(n => n.props.style)
+  for (const style of styled) {
+    assert.doesNotMatch(JSON.stringify(style), /#[\da-f]{3,8}\b|rgba?\(|--dsw-alias-bg-primary\b/i)
+  }
+  const basic = findNodes(surface, n => n.props?.key === 'panel-basic')[0]
+  assert.equal(basic.props.style.background, 'var(--dsw-alias-bg-layer-1)')
+  for (const n of findNodes(surface, n => n.type === 'select' || n.props?.type === 'number')) {
+    assert.equal(n.props.style.color, 'var(--dsw-alias-label-primary)')
+    assert.equal(n.props.style.background, 'var(--dsw-alias-bg-layer-1)')
+  }
+}
+
 const tree = JSON.stringify(container)
 assert.ok(tree.includes('liveProgressHint'), 'the fallback should be discoverable in Basics')
 assert.ok(tree.includes('visibilityTitle') || tree.includes('sectionDisplay'), 'page must render the display block')
@@ -296,6 +319,8 @@ for (const lang of ['zh', 'en']) {
     assert.equal(input('previewSteps').disabled, true)
   }
   const active = controls({ announcePlan: false, minToolCalls: 10, escalateAfter: 4 })
+  assert.match(active('enforce')['aria-description'], lang === 'zh' ? /缓存/ : /cache/i)
+  assert.doesNotMatch(controls({ reminder: false })('enforce')['aria-description'], /缓存|cache/i)
   assert.equal(active('escalateAfter').disabled, false)
   assert.equal(active('previewSteps').disabled, false)
   assert.match(active('previewSteps')['aria-description'], /10.*11/u)

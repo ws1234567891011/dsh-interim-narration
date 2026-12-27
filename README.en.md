@@ -128,7 +128,7 @@ The plugin reuses rendered prompts in memory for the current configuration. It d
 - A short follow-up like `ok` inherits the previous language. Runtime snapshots, child completion notices and agent messages relayed to the main session cannot select the language.
 - In our DSH 0.3.0-rc.4 test the reminder update was appended to history without changing the original system message. Other adapters can rebuild the system prompt instead.
 
-To maximise cache hits: pin the language, turn `enforce` off when you don't need the safety net, and avoid editing settings in the middle of a conversation.
+For a stable prompt in long sessions, pick a fixed language in **Basics**, turn off **Escalate after a silent step** in **Prompt** (`enforce: false`), save, and leave the settings unchanged. This keeps the opening, static reminder and tool progress available without adding a stronger reminder after silence. Other plugins and model adapters can still change the prefix. Cache hits are not guaranteed.
 
 ## Why can't I collapse a whole turn after an interjection?
 
@@ -161,7 +161,7 @@ Since 1.0.0 this project follows semantic versioning: within 1.x no existing opt
 
 ## Compatibility
 
-- Supported DSH range (`engines.dsh`): `>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2`. Parent and subagent requests and progress projections were tested on 0.3.0-rc.5.
+- Supported DSH range (`engines.dsh`): `>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2 || ^0.4.0-rc.1`. Parent and subagent requests and progress projections were tested on 0.4.0-rc.1. If DSH skipped the old plugin after an upgrade, update the plugin to 1.5.0 or later. No version exemption or configuration migration is needed.
 - Live progress requires `sessionProjections`, `conversation.input.dock` and the associated session hooks. Older hosts without these features keep written narration. There is no strip in the CLI.
 - Needs the host `systemPrompt` service. The settings page needs the settings services (`configForms` + `plugins.row.config`). The `/narration` command needs `commandUi` and is skipped when absent.
 - Without the `session/event` stream, silent-step escalation and automatic language follow degrade to static behaviour; everything else still works.
@@ -175,7 +175,7 @@ npm run test:e2e    # one real headless DSH run against a local mock model (~6s)
 npm run test:e2e:subagent  # parent calls subagent; the child must not narrate
 ```
 
-Local end-to-end tests skip if no DSH launcher is available. CI installs a pinned DSH and sets `DSH_E2E_REQUIRED=1`, so missing the launcher fails the job. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+Local end-to-end tests skip if no DSH launcher is available. CI tests DSH 0.3.0-rc.4 and 0.4.0-rc.1 separately with `DSH_E2E_REQUIRED=1`, so a missing launcher fails the job. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
 
 Releases are cut by `.github/workflows/release.yml`: pushing a tag publishes to npm and creates the GitHub Release. It still uses the `NPM_TOKEN` repository secret; moving to npm Trusted Publishing requires 2FA to be enabled on the account first, and the workflow carries a TODO for that switch.
 

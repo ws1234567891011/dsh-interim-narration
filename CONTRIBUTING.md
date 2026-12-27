@@ -62,5 +62,5 @@ test/         host / client 测试，以及 mock LLM 端到端脚本
 ## Pull Request
 
 - 先开 issue 描述动机（除非是明显的 typo/文档修正）；
-- CI 在 Linux 的 Node 20/22/24 和 Windows 的 Node 22 上验证发布声明并运行 `npm test` 覆盖的测试，另用固定版本 DSH 运行两套端到端测试。全部通过后再请求 review；
+- CI 在 Linux 的 Node 20/22/24 和 Windows 的 Node 22 上验证发布声明并运行 `npm test` 覆盖的测试，另用 Node 24.22.3 分别启动 DSH 0.3.0-rc.4 和 0.4.0-rc.1，核对实际版本后运行两套端到端测试。全部通过后再请求 review；
 - 请在 PR 描述里附上验证方式（本地测试输出、或在 DSH 里观察到的效果）。

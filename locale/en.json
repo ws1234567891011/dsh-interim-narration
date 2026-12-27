@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Interim narration",
+    "description": "Ask the assistant for progress notes during tool use. When a note is missing, the strip above the composer counts returned calls in the current batch without another model request. Use Settings → Interim narration or /narration. Display changes apply to chat immediately."
+  }
+}

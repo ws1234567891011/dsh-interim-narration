@@ -13,6 +13,9 @@ const manifest = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'
 assert.equal(manifest.name, 'dsh-interim-narration')
 const files = [
   'package.json',
+  'locale/en.json',
+  'locale/zh.json',
+  'icon.svg',
   'lib/index.js',
   'lib/core.js',
   'lib/progress.js',
@@ -43,7 +46,7 @@ assert.equal(manifest.dsh?.client?.platform, 'web')
 assert.ok(Array.isArray(manifest.dsh.client.inject), 'dsh.client.inject must be a list')
 assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-commands'), 'client half must declare the command service')
 assert.ok(manifest.engines?.node, 'engines.node must be published')
-assert.match(manifest.engines.dsh, /^>=0\.2\.1-rc\.0\s+<0\.3\.0 \|\| \^0\.3\.0-rc\.2$/, 'DSH reads top-level engines.dsh')
+assert.equal(manifest.engines.dsh, '>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2 || ^0.4.0-rc.1', 'keep all supported DSH lines in the top-level requirement')
 assert.equal(manifest.dsh?.engines?.dsh, manifest.engines.dsh, 'keep the legacy range in sync')
 const lock = JSON.parse(readFileSync(path.join(root, 'package-lock.json'), 'utf8'))
 assert.equal(lock.version, manifest.version)

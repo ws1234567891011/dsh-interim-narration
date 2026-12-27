@@ -1591,6 +1591,26 @@ test('progress cannot leak into a fork, another session, or a later turn', () =>
   assert.equal(progress.apply(parent, progressEvent('turn/start')), parent)
 })
 
+test('a mid-turn fork ignores the inherited batch, synthetic cleanup and the parent clock', () => {
+  const initial = progress.init({ origin: 'subagent' }, 4)
+  const inherited = [
+    progressEvent('turn/start', {}, 0), batchEvent([call('parent')], {}, 1),
+    { ...resultEvent('parent'), seq: 2 }, batchEvent([call('fork', 'subagent_fork')], { step: 2 }, 3),
+  ]
+  const tail = [
+    { ...resultEvent('fork', { step: 2 }), seq: 4 },
+    progressEvent('turn/end', { reason: { kind: 'forked' } }, 5),
+  ]
+  const cleared = [...inherited, ...tail].reduce(progress.apply, initial)
+  assert.equal(cleared, initial)
+  const own = progress.apply(cleared, progressEvent('turn/start', { turn: 2 }, 6))
+  const child = viewOf(progress.apply(own, batchEvent([call('child')], { turn: 2 }, 7)))
+  assert.equal(child.turnTotal, 1)
+  assert.equal(child.startedAt, 1007)
+  assert.equal(child.graceStartedAt, 1007)
+  assert.deepEqual(child.categories, ['read'])
+})
+
 test('end, cancel, interrupted outputs, and incomplete results clear a stale strip', () => {
   const pending = progress.apply(startProgress(), batchEvent([call('a')]))
   for (const reason of ['completed', 'error', 'aborted', 'interrupted', 'blocked', 'max-tokens', 'forked']) {

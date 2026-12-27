@@ -52,10 +52,10 @@ export function apply(ctx, { reportFile }) {
       if (!tool || calls.length !== 1 || calls[0].name !== tool.name || calls[0].id !== tool.id) {
         return 'unexpected tool batch'
       }
-      // Compare with committed event times, not with the previous wire view.
-      // Equal starts would not distinguish an inherited grace period from a reset.
-      if (batch && (data.step <= batch.step || time <= batch.startedAt)) return 'indistinct tool batches'
-      batch = { tool, turn, step: data.step, turnTotal, startedAt: time, firstTime: batch?.firstTime ?? time }
+      // Step order is authoritative. Two commits may share a millisecond, or
+      // the wall clock may have gone backwards during the first tool call.
+      if (batch && data.step <= batch.step) return 'indistinct tool batches'
+      batch = { tool, turn, step: data.step, turnTotal, startedAt: time, firstTime: Math.min(batch?.firstTime ?? time, time) }
       return checkBatch(view, batch, 'batch')
     }
     if (!batch || data.step !== batch.step || data.message.toolCallId !== batch.tool.id ||

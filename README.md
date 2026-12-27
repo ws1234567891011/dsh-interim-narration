@@ -128,7 +128,7 @@ dsh plugin --profile desktop add link:C:/path/to/dsh-interim-narration
 - 你只发了 `ok` 这样的短消息时，插件会沿用之前的语言。宿主快照、子代理完成通知和转给主会话的代理消息都不参与语言判断。
 - 在 DSH 0.3.0-rc.4 的本地测试里，动态提醒是追加在历史末尾的更新，不会改写初始系统提示。其他模型接口也可能重新拼接整个系统提示，实际命中情况取决于接口和服务商。
 
-想尽量多命中缓存：把语言固定成中文或英文，不需要兜底时关掉 `enforce`，尽量别在对话中途改配置。
+如果长会话更看重缓存稳定性，在「基本」里固定中文或英文，再到「提示词」关闭「静默后自动加压提醒」（`enforce: false`），保存后保持配置不变。这样仍可保留开场说明、静态末尾提醒和工具进度，只是不再因静默增加提醒。其他插件和模型接口仍可能改变请求前缀，不能保证命中。
 
 ## 为什么中途插话后不能整轮收起？
 
@@ -161,7 +161,7 @@ DSH 0.3.0-rc.4 会保留插话前后各组的位置。这类轮次可以按组�
 
 ## 兼容性
 
-- 宿主范围（`engines.dsh`）：`>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2`。本版在 DSH 0.3.0-rc.5 上测试过主、子代理和进度投影，安装时以插件管理器的版本检查为准。
+- 宿主范围（`engines.dsh`）：`>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2 || ^0.4.0-rc.1`。在 DSH 0.4.0-rc.1 上已验证主代理、子代理和进度投影。如果升级 DSH 后旧版插件被跳过，请将插件更新至 1.5.0 或更高版本，无需版本豁免或迁移配置。
 - 实时进度需要 `sessionProjections`、`conversation.input.dock` 和对应的会话钩子。旧版缺少这些接口时只保留文字功能。命令行不显示进度行。
 - 需要宿主的 `systemPrompt` 服务；配置页需要设置服务（`configForms` + `plugins.row.config`）；`/narration` 快捷命令需要 `commandUi`，没有就自动跳过。
 - 没有 `session/event` 事件时，静默加压和语言自动跟随会退化成静态行为，其余功能不受影响。
@@ -175,7 +175,7 @@ npm run test:e2e    # 真跑一次 headless DSH + 本地 mock 模型，约 6 秒
 npm run test:e2e:subagent  # 主代理调用 subagent，验证子代理不再叙述
 ```
 
-本机找不到 DSH 时默认跳过端到端测试。CI 单独安装固定版本并设置 `DSH_E2E_REQUIRED=1`，缺少宿主会失败，不能以跳过代替通过。更多说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+本机找不到 DSH 时默认跳过端到端测试。CI 分别安装 DSH 0.3.0-rc.4、0.4.0-rc.1 并设置 `DSH_E2E_REQUIRED=1`，缺少宿主会失败，不能以跳过代替通过。更多说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 发布由 `.github/workflows/release.yml` 完成（打 tag 即发布 npm + GitHub Release）。目前仍用仓库 secret `NPM_TOKEN`；迁移到 npm Trusted Publishing 需要账号先开启 2FA，workflow 里留了 TODO。
 
