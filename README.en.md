@@ -26,6 +26,8 @@ Those paragraphs are progress notes for you, not the model's private reasoning.
 
 Two of three calls in this batch returned, one with an error. This is not a percentage of the whole task. A command returning does not mean the tests passed. Once all calls return, the strip says “Waiting for the assistant”. It goes away when the assistant replies or the turn stops. It never inserts a chat message.
 
+The strip is centered above the input. Consecutive batches without a note share one half-second delay, even if you switch away and back. On desktop, the elapsed label appears after 10 seconds. It measures the current batch only, including the wait for the assistant to respond.
+
 ## Screenshots
 
 ![Plugin settings page](docs/images/settings-page.png)
@@ -144,7 +146,7 @@ Since 1.0.0 this project follows semantic versioning: within 1.x no existing opt
 
 ## Compatibility
 
-- Supported DSH range: `>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2`. Parent and subagent requests and progress projections were tested on 0.3.0-rc.5.
+- Supported DSH range (`engines.dsh`): `>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2`. Parent and subagent requests and progress projections were tested on 0.3.0-rc.5.
 - Live progress requires `sessionProjections`, `conversation.input.dock` and the associated session hooks. Older hosts without these features keep written narration. There is no strip in the CLI.
 - Needs the host `systemPrompt` service. The settings page needs the settings services (`configForms` + `plugins.row.config`). The `/narration` command needs `commandUi` and is skipped when absent.
 - Without the `session/event` stream, silent-step escalation and automatic language follow degrade to static behaviour; everything else still works.

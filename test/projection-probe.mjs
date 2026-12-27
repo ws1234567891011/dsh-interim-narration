@@ -6,17 +6,21 @@ export const name = 'narration-progress-probe'
 export const inject = ['sessionProjections']
 const key = 'interimNarrationProgress'
 const observed = new Set(['turn/start', 'assistant/message', 'tool/result', 'turn/end'])
+const tools = [
+  { name: 'subagent', id: 'call_probe_1', category: 'delegate' },
+  { name: 'list_agents', id: 'call_probe_2', category: 'inspect' },
+]
 
 // Only constant phase labels and trusted field names may reach the report.
 // In particular, never serialize a rejected view, an event or a thrown error.
-function checkBatch(view, batch, phase) {
+function checkBatch(view, { tool, firstTime, ...batch }, phase) {
   if (view === null || typeof view !== 'object' || Array.isArray(view)) return 'missing batch'
   if (typeof view.narrated !== 'boolean') return 'invalid narrated'
-  if (!Array.isArray(view.categories) || view.categories.length !== 1 || view.categories[0] !== 'delegate') return 'invalid categories'
+  if (!Array.isArray(view.categories) || view.categories.length !== 1 || view.categories[0] !== tool.category) return 'invalid categories'
   const expected = {
-    ...batch, categories: view.categories, total: 1, turnTotal: 1,
+    ...batch, categories: view.categories, total: 1,
     done: phase === 'result' ? 1 : 0, failed: 0,
-    narrated: view.narrated,
+    narrated: view.narrated, graceStartedAt: view.narrated ? null : firstTime,
   }
   if (Reflect.ownKeys(view).length !== Object.keys(expected).length) return 'unexpected wire fields'
   for (const [field, value] of Object.entries(expected)) {
@@ -43,13 +47,18 @@ export function apply(ctx, { reportFile }) {
     if (type === 'assistant/message') {
       const calls = data.message.content.filter(block => block.type === 'tool-call')
       if (!calls.length) return view === null ? 'final' : 'stale after final answer'
-      if (calls.length !== 1 || calls[0].name !== 'subagent' || calls[0].id !== 'call_probe_1') {
+      const turnTotal = (batch?.turnTotal ?? 0) + 1
+      const tool = tools[turnTotal - 1]
+      if (!tool || calls.length !== 1 || calls[0].name !== tool.name || calls[0].id !== tool.id) {
         return 'unexpected tool batch'
       }
-      batch = { turn, step: data.step, startedAt: time }
+      // Compare with committed event times, not with the previous wire view.
+      // Equal starts would not distinguish an inherited grace period from a reset.
+      if (batch && (data.step <= batch.step || time <= batch.startedAt)) return 'indistinct tool batches'
+      batch = { tool, turn, step: data.step, turnTotal, startedAt: time, firstTime: batch?.firstTime ?? time }
       return checkBatch(view, batch, 'batch')
     }
-    if (!batch || data.step !== batch.step || data.message.toolCallId !== 'call_probe_1' ||
+    if (!batch || data.step !== batch.step || data.message.toolCallId !== batch.tool.id ||
         data.message.isError || data.error) return 'unexpected tool result'
     return checkBatch(view, batch, 'result')
   }

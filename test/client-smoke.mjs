@@ -692,6 +692,9 @@ control.close()
   assert.equal(visible({}, { ...row, done: 3 }), false)
   assert.equal(visible({}, { ...row, failed: 1 }), false)
   assert.equal(visible({}, { ...row, total: NaN }), false)
+  for (const graceStartedAt of [-1, 1.5, row.startedAt + 1, 'private']) {
+    assert.equal(visible({}, { ...row, graceStartedAt }), false)
+  }
   assert.equal(progressVisible(s, { ...snapshot, status: 'loading' }, row, false), false)
   const child = { ...s, subagent: { address: {} } }
   assert.equal(progressVisible(child, cfg({ subagents: 'skip' }), row, false), false)
@@ -716,6 +719,18 @@ control.close()
     'narrow view keeps the accessible counts, not the extra meter or timer')
   const done = emit('tool/result', { message: { toolCallId: 'r1' } })
   assert.equal(findNodes(current(), n => n.type === 'progress').length, 0)
+  // The host offers the entire conversation width. Both the strip itself
+  // and every wrapped line must be centered without fixed screen offsets.
+  for (const strip of [mobile, current(), current({ useProjection: () => one })]) {
+    const { style } = strip.props
+    assert.equal(style.width, 'fit-content')
+    assert.equal(style.maxWidth, '100%')
+    assert.equal(style.boxSizing, 'border-box')
+    assert.equal(style.marginInline, 'auto')
+    assert.equal(style.justifyContent, 'center')
+    assert.equal(style.textAlign, 'center')
+    assert.equal(style.flexWrap, 'wrap')
+  }
   for (const lang of ['zh', 'en']) {
     const t = key => messages[lang][key]
     const labels = progressLabels(t, one)
@@ -747,19 +762,49 @@ control.close()
   let now = 50000, cleanup, nextValue
   try {
     Date.now = () => now
-    const schedule = (callback, ms) => { pending.set(ms, callback); return ms }
-    globalThis.setTimeout = globalThis.setInterval = schedule
+    globalThis.setTimeout = (callback, ms) => {
+      assert.equal(pending.size, 0, 'only one wake-up should be outstanding')
+      pending.set(ms, () => { pending.delete(ms); callback() })
+      return ms
+    }
+    globalThis.setInterval = () => assert.fail('a fixed interval drifts after remounting or a delayed tick')
     globalThis.clearTimeout = globalThis.clearInterval = id => pending.delete(id)
     react.useEffect = run => { cleanup = run() }
     react.useState = init => [typeof init === 'function' ? init() : init, v => { nextValue = v }]
     const start = now
     const fresh = { ...row, startedAt: start }
+    delete fresh.graceStartedAt // older hosts only send the current batch clock
     const show = batch => current({ useProjection: () => batch })
     assert.equal(show(fresh), null, 'do not flash the strip on quick calls')
     assert.equal(pending.size, 1)
     cleanup()
     assert.equal(pending.size, 0, 'an answer arriving early cancels the reveal')
+    // Returning to a running session must not restart either clock.
+    assert.equal(show({ ...fresh, startedAt: now - 420 }), null)
+    const revealWait = [...pending.keys()]
+    cleanup()
+    const returning = findNodes(show({ ...fresh, startedAt: now - 9800 }), n => typeof n.type === 'function')[0]
+    assert.equal(returning.type(returning.props), null)
+    const elapsedWait = [...pending.keys()]
+    cleanup()
+    assert.deepEqual({ revealWait, elapsedWait }, { revealWait: [80], elapsedWait: [200] },
+      'schedule only the remaining time to the 500ms reveal and the 10s elapsed label')
+    const resumed = { ...fresh, step: 2, turnTotal: 3, startedAt: now - 100, graceStartedAt: now - 12000 }
+    const continued = show(resumed)
+    assert.ok(continued, 'on return a new batch must not hide a strip that was already visible')
+    const clockNode = findNodes(continued, n => typeof n.type === 'function')[0]
+    assert.equal(clockNode.type(clockNode.props), null, 'the first batch must not inflate elapsed seconds')
+    assert.deepEqual([...pending.keys()], [9900])
+    cleanup()
+    assert.equal(show({ ...resumed, graceStartedAt: now - 450 }), null)
+    assert.deepEqual([...pending.keys()], [50], 'two very short batches share one delay')
+    cleanup()
+    assert.ok(show({ ...resumed, graceStartedAt: null }), 'after an earlier error the strip stays visible')
+    assert.equal(pending.size, 0)
     assert.ok(show({ ...fresh, done: 1, failed: 1 }), 'failures bypass the grace period')
+    assert.equal(pending.size, 0, 'an error does not need a delayed second reveal')
+    assert.equal(show({ ...fresh, startedAt: now + 60000 }), null)
+    assert.deepEqual([...pending.keys()], [500], 'a clock ahead of the browser cannot extend the reveal delay')
     cleanup()
     assert.equal(show(fresh), null)
     now += 500
@@ -768,12 +813,20 @@ control.close()
     cleanup()
     const elapsed = findNodes(show(fresh), n => typeof n.type === 'function')[0]
     assert.equal(elapsed.type(elapsed.props), null, 'short batches have no elapsed label')
-    now += 10000
-    pending.get(5000)()
+    assert.deepEqual([...pending.keys()], [9500], 'no unnecessary tick at five seconds')
+    now += 9500
+    pending.get(9500)()
     assert.equal(nextValue, 10)
+    assert.deepEqual([...pending.keys()], [5000])
+    now += 12750
+    pending.get(5000)()
+    assert.equal(nextValue, 22, 'a throttled tab reads actual elapsed seconds instead of replaying ticks')
+    assert.deepEqual([...pending.keys()], [2250], 'the next tick realigns to the 25s boundary')
     cleanup()
+    assert.equal(pending.size, 0, 'unmount cancels a rescheduled tick')
     const elapsedLabel = elapsed.type(elapsed.props)
     assert.equal(elapsedLabel.props['aria-live'], 'off', 'timer must not repeatedly interrupt screen readers')
+    assert.notEqual(elapsedLabel.props.style?.marginInlineStart, 'auto', 'timer must not push the group to the left')
     cleanup()
     assert.equal(pending.size, 0, 'the elapsed clock stops on unmount')
   } finally {

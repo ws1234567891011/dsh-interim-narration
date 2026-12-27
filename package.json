@@ -1,6 +1,6 @@
 {
   "name": "dsh-interim-narration",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "让 DeepSeek Harness 的助手在使用工具时说明进展。模型没写说明时，输入框上方显示实际工具进度，回答结束自动消失。",
   "type": "module",
   "main": "lib/index.js",
@@ -35,7 +35,8 @@
     "mock": "node test/mock-llm.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20",
+    "dsh": ">=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2"
   },
   "keywords": [
     "dsh",
@@ -68,7 +69,7 @@
   },
   "dsh": {
     "engines": {
-        "dsh": ">=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2"
+      "dsh": ">=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2"
     },
     "bundle": {
       "patch": "./cordis.patch.yml"

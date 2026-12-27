@@ -1381,24 +1381,59 @@ test('parallel results are matched once by call id and step, not by completion o
   const first = progress.apply(startProgress(), begin)
   const initial = viewOf(first)
   assert.deepEqual(initial, { turn: 1, step: 1, categories: ['read', 'find'], total: 3, done: 0, failed: 0,
-    narrated: false, turnTotal: 3, startedAt: 1000 })
+    narrated: false, turnTotal: 3, startedAt: 1000, graceStartedAt: 1000 })
   assert.equal(progress.apply(first, begin), first)
   const second = progress.apply(first, resultEvent('b', { error: { code: 'FAILED' } }))
   assert.equal(viewOf(first), initial)
   assert.equal(initial.done, 0, 'the previous snapshot must stay unchanged')
-  assert.deepEqual(viewOf(second), { ...initial, done: 1, failed: 1 })
+  assert.deepEqual(viewOf(second), { ...initial, done: 1, failed: 1, graceStartedAt: null })
   for (const ignored of [resultEvent('b'), resultEvent('foreign'), resultEvent('a', { turn: 2 }),
     resultEvent('a', { step: 2 }), progressEvent('tool/call', { callId: 'a' }), progressEvent('user/message')]) {
     assert.equal(progress.apply(second, ignored), second, 'unrelated events keep object identity')
   }
   const third = progress.apply(second, resultEvent('c', { message: { source: { callId: 'c' }, isError: true } }))
   const last = progress.apply(third, resultEvent('a'))
-  assert.deepEqual(viewOf(last), { ...initial, done: 3, failed: 2 })
+  assert.deepEqual(viewOf(last), { ...initial, done: 3, failed: 2, graceStartedAt: null })
   assert.equal(progress.apply(last, progressEvent('step/end')), last, 'keep results during the next model wait')
   const next = progress.apply(last, batchEvent([call('a', 'pwsh')], { step: 2 }))
   assert.equal(viewOf(next).turnTotal, 4)
   assert.equal(viewOf(next).done, 0)
   assert.equal(progress.apply(next, resultEvent('a')), next, 'a delayed result cannot settle the next batch')
+})
+
+test('the reveal window continues across quiet batches but elapsed time belongs to this batch only', () => {
+  const first = progress.apply(startProgress(), batchEvent([call('a')], {}, 10))
+  const settled = progress.apply(first, resultEvent('a'))
+  const saved = progress.stateSchema.parse(JSON.parse(JSON.stringify(settled)))
+  const second = progress.apply(saved, batchEvent([call('b')], { step: 2 }, 700))
+  const view = viewOf(second)
+  assert.equal(view.startedAt, 1700)
+  assert.equal(view.graceStartedAt, 1010, 'a remount after a checkpoint preserves the earlier reveal')
+  assert.equal(view.done, 0)
+  assert.equal(view.turnTotal, 2)
+  assert.equal(viewOf(saved).startedAt, 1010, 'the prior snapshot is immutable')
+  const complete = progress.apply(second, resultEvent('b', { step: 2 }))
+  assert.equal(viewOf(progress.apply(complete, batchEvent([call('c')], { step: 3 }, 900))).graceStartedAt, 1010)
+  const rolledBack = progress.apply(complete, batchEvent([call('c')], { step: 3 }, 1))
+  assert.equal(viewOf(rolledBack).graceStartedAt, 1001, 'clock corrections never put the reveal start in the future')
+})
+
+test('an error bypasses the delay through the quiet stretch, not through a note, retry or turn boundary', () => {
+  const pending = progress.apply(startProgress(), batchEvent([call('a')], {}, 10))
+  const failed = progress.apply(pending, resultEvent('a', { error: { code: 'FAILED' } }))
+  const next = progress.apply(failed, batchEvent([call('b')], { step: 2 }, 30))
+  assert.equal(viewOf(next).graceStartedAt, null)
+  assert.equal(viewOf(next).failed, 0, 'previous errors are not failures of the current batch')
+  const settled = progress.apply(next, resultEvent('b', { step: 2 }))
+  const note = { type: 'text', text: 'Found both records.' }
+  for (const boundary of [batchEvent([note, call('c')], { step: 3 }, 40),
+    batchEvent([note], { step: 3 }, 40), progressEvent('assistant/attempt', { step: 3 }, 40)]) {
+    const after = progress.apply(settled, boundary)
+    assert.equal(viewOf(after)?.graceStartedAt ?? null, null)
+    assert.equal(viewOf(progress.apply(after, batchEvent([call('d')], { step: 4 }, 60))).graceStartedAt, 1060)
+  }
+  const reset = progress.apply(settled, progressEvent('turn/start', { turn: 2 }))
+  assert.equal(viewOf(progress.apply(reset, batchEvent([call('e')], { turn: 2 }, 80))).graceStartedAt, 1080)
 })
 
 test('progress stays private, validates checkpoints, and can resume mid-batch', () => {
@@ -1416,6 +1451,8 @@ test('progress stays private, validates checkpoints, and can resume mid-batch', 
   const suffix = [resultEvent('private-id'), resultEvent('r2')]
   assert.deepEqual(suffix.reduce(progress.apply, restored), suffix.reduce(progress.apply, prefix))
   for (const bad of [{ ...view, done: 4 }, { ...view, categories: ['private-name'] },
+    { ...view, graceStartedAt: -1 }, { ...view, graceStartedAt: view.startedAt + 1 },
+    { ...view, graceStartedAt: 'private' }, { ...view, narrated: true }, { ...view, failed: 1 },
     { ...view, failed: 2 }, { ...view, categories: ['read', 'read'] }, { ...view, text: 'private' }]) {
     assert.throws(() => progress.wire.viewSchema.parse(bad))
   }

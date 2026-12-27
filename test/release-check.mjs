@@ -27,8 +27,10 @@ const problems = []
 if (tagVersion !== '' && tagVersion !== pkg.version) {
   problems.push(`tag "${rawTag}" points at ${tagVersion}, but package.json says ${pkg.version}`)
 }
-if (!pkg.dsh?.engines?.dsh) {
-  problems.push('package.json is missing dsh.engines.dsh (the host compatibility declaration)')
+if (typeof pkg.engines?.dsh !== 'string' || !pkg.engines.dsh.trim()) {
+  problems.push('package.json is missing engines.dsh (the host compatibility declaration)')
+} else if (pkg.dsh?.engines?.dsh !== pkg.engines.dsh) {
+  problems.push('Legacy dsh.engines.dsh must match engines.dsh')
 }
 
 const lines = changelog.split(/\r?\n/u)
@@ -64,7 +66,7 @@ if (problems.length > 0) {
 
 console.log(`release-check: OK`)
 console.log(`  version: ${pkg.version}`)
-console.log(`  host:    dsh ${pkg.dsh.engines.dsh} · node ${pkg.engines?.node ?? 'n/a'}`)
+console.log(`  host:    dsh ${pkg.engines.dsh} · node ${pkg.engines.node ?? 'n/a'}`)
 if (tagVersion !== '') console.log(`  tag:     ${rawTag}`)
 console.log('  declaration:')
 for (const line of declaration.slice(0, 6)) console.log(`    ${line}`)

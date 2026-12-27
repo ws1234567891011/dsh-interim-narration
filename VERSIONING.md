@@ -1,6 +1,6 @@
 # 版本与发布声明
 
-从 **1.0.0** 起，本项目按语义化版本（SemVer）发布，并且**每个版本都必须留下可查的声明**。这条规则不是口头约定：发布工作流会先运行 `node test/release-check.mjs`，版本号、`dsh.engines.dsh` 或 CHANGELOG 条目缺任何一样，发布直接失败。
+从 **1.0.0** 起，本项目按语义化版本（SemVer）发布，并且**每个版本都必须留下可查的声明**。发布工作流会先运行 `node test/release-check.mjs`，版本号、`engines.dsh` 或 CHANGELOG 条目缺任何一样，发布直接失败。
 
 ## 版本号怎么变
 
@@ -15,7 +15,7 @@
 - 已发布的 `lib/index.js` / `lib/client.js` 导出、Cordis 行 id（`dsh-interim-narration`）、设置页位置与 `/narration` 命令保持兼容；
 - `Config` 里已有的字段名和取值语义不删除、不改变含义；新增字段一律带默认值；
 - 不要求用户改 profile 的 `cordis.patch.yml` 才能继续用；
-- 支持的宿主范围写在 `package.json` 的 `dsh.engines.dsh` 里（当前 `>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2`）；扩大或缩小范围都算需要声明的变更。
+- 宿主读取 `package.json` 顶层的 `engines.dsh`（当前 `>=0.2.1-rc.0 <0.3.0 || ^0.3.0-rc.2`）。为兼容读取旧字段的工具，保留相同的 `dsh.engines.dsh`。扩大或缩小范围都须声明。
 
 ## 每次发布必须做的四件事
 
