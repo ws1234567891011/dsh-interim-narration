@@ -22,9 +22,11 @@ Those paragraphs are progress notes for you, not the model's private reasoning.
 
 **What if the assistant just calls tools without saying anything?** Since 1.4.0 a temporary strip above the input can show, for example:
 
-> Tool activity · File reads, Search · Returned 2/3 · Errors: 1
+> Tool activity · Previous: File reads · 2 returned → Now: Search · Returned 2/3 · 1 pending · Errors: 1
 
-Two of three calls in this batch returned, one with an error. This is not a percentage of the whole task. A command returning does not mean the tests passed. Calls marked as cancelled by DSH count toward the returned total, but are listed separately from errors. When all calls return without cancellations, the strip says “Waiting for the assistant”. It goes away when the assistant replies or the turn ends. It never inserts a chat message.
+Two of three searches returned, one with an error. The fraction refers to the current batch, not the whole task. Cancellations count toward returns but are listed separately from errors. A command returning does not mean the tests passed.
+
+Since 1.7.0, consecutive quiet batches show the previous batch's categories and counts alongside the current activity. Only the most recent fully returned batch is included, without paths or tool content. When all calls return without cancellations, the strip says “Waiting for the assistant”. A model retry keeps returned progress visible. The strip disappears when the assistant replies or the turn ends. It never inserts a chat message.
 
 The strip is centered above the input. Consecutive batches without a note share one half-second delay. On wide screens, the elapsed label appears after 10 seconds. It measures the current batch only, including the wait for the assistant to respond.
 
@@ -34,7 +36,7 @@ Local Desktop normally counts from the start of the batch. In a browser (even th
 
 ![Plugin settings page](docs/images/settings-page.png)
 
-The page has five tabs: Basics, Prompt, Display, Interjections and Advanced. Prompt simulates 0–11 silent steps with no opening and one call per step. It shows when the first extra reminder is due. With the opening off and a short-task limit of 10, the next request after step 11 gets the reminder. This does not save settings. Auto previews in Chinese; install-time overrides appear only if the host exposes them.
+The page has five tabs: Basics, Prompt, Display, Interjections and Advanced. Prompt simulates 0–14 silent steps with no opening and one call per step. By default, reminders follow batches 1 and 4. With the opening off and a short-task limit of 10, they follow batches 11 and 14. This does not save settings. Auto previews in Chinese; install-time overrides appear only if the host exposes them.
 
 What the narration looks like in the chat (illustrative, colours follow your theme):
 
@@ -75,13 +77,14 @@ The fields you'll actually touch:
 | `minToolCalls` | 2 | Allow tasks with at most this many calls to skip intermediate notes; 0 removes the exception for tool tasks |
 | `language` | auto | Use the first identifiable user language each turn for built-in instructions, or pin Chinese or English. This does not set the reply language |
 | `announcePlan` | on | State the goal and first step before using tools, even for short tasks |
-| `enforce` | on | When reminders are on, escalate only for a missed opening or silence beyond the short-task allowance |
+| `reminder` | on | Keep a short reminder at the end of the prompt. Turning it off also disables escalation |
+| `enforce` | on | Remind after a missed opening or silence beyond the short-task limit, then once more after three consecutive quiet batches |
 | `escalateAfter` | 1 | How many silent steps before it gets sharper; 1 is the most eager |
 | `subagents` | inherit | Whether helper (subagent) sessions narrate too; "skip" keeps it on the main agent |
 
 By default, the assistant can say “I’ll compare the amounts in the two spreadsheets”, read both, then give the differences. It need not narrate each read. With the opening off, the same short task needs no progress notes.
 
-The plugin counts top-level calls recorded by DSH. Three calls in one step count as three calls but one batch. A single wrapper counts once, regardless of its internals. An opening must precede the first call. “OK” or “Okay, continuing” alone doesn't count, but “Okay, continuing with invoice 2” does. A substantive standalone reply breaks a silent streak without being counted as tool progress. This heuristic cannot judge how useful a note is.
+The plugin counts top-level calls recorded by DSH. Three calls in one step count as three calls but one batch. A single wrapper counts once, regardless of its internals. An opening must precede the first call. “Working on it. Please wait.” doesn't count, but “Invoice 3 is missing” does. Even a late note after a call breaks the countdown to the second reminder without counting as an opening. The plugin can recognise some common fillers, not judge the quality of a note.
 
 Type `/narration` in the composer to pause or enable narration, change the level of detail, pin a prompt language or apply a display preset. If another window has already paused narration, selecting “Pause” won't turn it back on.
 
@@ -101,14 +104,14 @@ The Display tab and `/narration` offer the same two presets. When DSH supports *
 ## Why can't I see it sometimes?
 
 1. **The chat folded it.** Compact and Standard collapse finished turns into "done, took 3m · 9 tool calls". Click that row, or use the button above.
-2. **The model didn't write a note.** Instructions cannot force a model to narrate. Tool progress works independently of the reminder. It starts only after DSH records a tool batch; it does not guess what the assistant will do next.
+2. **The model didn't write a note.** Check the opening, reminder and escalation switches under Prompt. Using a stable prompt preset turns off escalation; you can turn it back on separately. Instructions cannot force a model to narrate. Tool activity above the input works independently and starts only after DSH records a tool batch.
 3. **There is no strip.** Batches with a note, direct answers and skipped subagents do not show one. A brief delay (about half a second, except for errors) prevents flicker. The short-task setting only affects written notes. Check both switches under Basics and save. Refresh the page if the interface and host versions differ after an upgrade.
 
 ## What it actually changes
 
 The plugin registers two prompt sections and reads session events to detect language and silent tool steps. Failed attempts, interrupted replies and duplicate step events do not add silent steps. The plugin never appends messages itself or forces a model to narrate.
 
-Narration needs no extra model call. Opening settings does not query npm. The optional interjection patch modifies local installation files. Saving submits only edited fields, and concurrent changes require review. Resetting one field preserves other unsaved edits.
+Narration needs no extra model call. Opening settings does not query npm. The optional interjection patch modifies local installation files. Saving submits only edited fields. Repeated clicks do not queue duplicate saves or resets. If a change cannot be confirmed after reconnecting, the draft stays on the page. Check the latest settings before retrying. Resetting one field preserves other unsaved edits.
 
 ## Which version am I running?
 
@@ -127,10 +130,10 @@ The preset only pins the built-in prompt language and disables escalation (`enfo
 The plugin reuses rendered prompts in memory for the current configuration. It does not control server caches.
 
 - With unchanged settings and language, the main contract stays stable. Cache hits depend on the provider.
-- When a reminder is due, one fixed line is added for the rest of the turn. Each new turn starts fresh, even after cancellation.
+- With settings unchanged, silence can change the reminder at most twice per turn. Each new turn starts fresh, even after cancellation.
 - `language: auto` locks onto the first user message with a detectable language per turn. When assembly precedes message admission, the first request can use the previous language (Chinese if none).
 - A short follow-up like `ok` inherits the previous language. Runtime snapshots, child completion notices and agent messages relayed to the main session cannot select the language.
-- In a local DSH 0.4.0-rc.1 test with Chinese pinned and two silent tool batches, both Chat Completions and Responses kept previously sent messages intact. With escalation on, a single update followed the first batch; with it off, none was added. This checks outgoing requests, not provider cache hits or costs. Other plugins, adapters and gateways may still change the prefix.
+- In a local DSH 0.4.0-rc.1 test with Chinese pinned and five silent tool batches, both Chat Completions and Responses kept previously sent messages intact. With escalation on, updates followed batches 1 and 4; with it off, none was added. This checks outgoing requests, not provider cache hits or costs. Other plugins, adapters and gateways may still change the prefix.
 
 ## Why can't I collapse a whole turn after an interjection?
 

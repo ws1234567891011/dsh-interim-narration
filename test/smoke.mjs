@@ -431,6 +431,104 @@ test('a silent tool step escalates the next reminder', () => {
   assert.doesNotMatch(reminder.text({ agent: { session } }), /注意：最近一轮出现过/)
 })
 
+test('a mid-turn mount counts the first committed silent step before the next pre-step', () => {
+  const tracker = createNarrationTracker()
+  const send = (type, turn, step) => tracker.observe('resume', { type, data: {
+    turn, step, message: { content: [{ type: 'tool-call' }] },
+  } }, resolveConfig({ escalateAfter: 2 }))
+  send('assistant/message', 3, 7)
+  send('agent/pre-step', 3, 8)
+  assert.equal(tracker.silentSteps('resume'), 1)
+  send('assistant/message', 3, 8)
+  send('assistant/message', 3, 8)
+  send('assistant/message', 2, 10)
+  assert.equal(tracker.escalationSteps('resume'), 2)
+  send('assistant/attempt', 4, 1)
+  send('agent/pre-step', 4, 1)
+  assert.equal(tracker.state('resume').attempts, 1)
+  assert.equal(tracker.escalationSteps('resume'), 0)
+  send('assistant/message', 4, 1)
+  assert.equal(tracker.silentSteps('resume'), 1)
+})
+
+test('prolonged silence gets one follow-up, not a new reminder on every call', () => {
+  for (const language of ['zh', 'en']) for (const escalateAfter of [1, 3, 5]) {
+    const options = { language, escalateAfter }
+    const p = narrationProbe(options)
+    const base = p.reminder()
+    let last = base
+    const changes = []
+    for (let i = 1; i <= 20; i++) {
+      p.step(i, 4)
+      const text = p.reminder()
+      if (text !== last) changes.push(i)
+      assert.equal(text, buildReminderText(resolveConfig(options), { silentSteps: i, toolCalls: i * 4 }))
+      last = text
+    }
+    assert.deepEqual(changes, [escalateAfter, escalateAfter + 3])
+    p.step(21, 1, 'Checked the totals.')
+    assert.equal(p.reminder(), last)
+    p.emit('turn/start', { turn: 2 })
+    assert.equal(p.reminder(), base)
+  }
+  for (const flags of [{ reminder: false }, { enforce: false }, { enabled: false }]) {
+    const p = narrationProbe(flags)
+    const initial = p.reminder()
+    for (let i = 1; i <= 20; i++) p.step(i, 1)
+    assert.equal(p.reminder(), initial)
+  }
+})
+
+test('only consecutive batches without visible progress count toward the second reminder', () => {
+  for (const threshold of [1, 5]) {
+    const p = narrationProbe({ escalateAfter: threshold })
+    for (let i = 1; i <= threshold; i++) p.step(i, 1)
+    const first = p.reminder()
+    assert.match(first, /最近一轮出现过/)
+    p.step(threshold + 1, 1)
+    p.step(threshold + 2, 1)
+    p.emit('assistant/message', { step: threshold + 3, message: { content: [
+      { type: 'tool-call' }, { type: 'text', text: '刚核过 8 条，3 条缺金额。' },
+    ] } })
+    assert.equal(p.reminder(), first, 'a late but visible result interrupts the countdown')
+    p.step(threshold + 4, 1)
+    p.step(threshold + 5, 1)
+    assert.equal(p.reminder(), first)
+    p.step(threshold + 6, 1, '我继续。\n正在处理。')
+    assert.match(p.reminder(), /进度检查：/)
+  }
+})
+
+test('preview distinguishes the same total with early and late parallel calls', () => {
+  const config = resolveConfig({ announcePlan: false, minToolCalls: 2, escalateAfter: 1 })
+  for (const calls of [[1, 1, 1, 3], [3, 1, 1, 1]]) {
+    const p = narrationProbe(config)
+    calls.forEach((count, index) => p.step(index + 1, count))
+    assert.equal(p.reminder().includes('进度检查：'), calls[0] === 3)
+    assert.equal(buildReminderText(config, {
+      silentSteps: 4, toolCalls: 6, callsBeforeLastThree: calls[0],
+    }), p.reminder())
+  }
+})
+
+test('short-task exemptions and an intervening note cannot trigger the follow-up early', () => {
+  const p = narrationProbe({ announcePlan: false, minToolCalls: 5 })
+  const base = p.reminder()
+  for (let i = 1; i <= 5; i++) p.step(i, 1)
+  assert.equal(p.reminder(), base)
+  p.step(6, 1)
+  const first = p.reminder()
+  assert.notEqual(first, base)
+  assert.equal(first, buildReminderText(resolveConfig({ announcePlan: false, minToolCalls: 5 }), { silentSteps: 6 }))
+  p.step(7, 1)
+  p.step(8, 1, '已核对两批。')
+  p.step(9, 1)
+  p.step(10, 1)
+  assert.equal(p.reminder(), first)
+  p.step(11, 1)
+  assert.notEqual(p.reminder(), first)
+})
+
 function narrationProbe(config = {}) {
   const { ctx, sections, listeners } = fakeCtx()
   apply(ctx, config)
@@ -1450,7 +1548,15 @@ const viewOf = state => progress.wire.viewSchema.parse(progress.wire.view(progre
 
 test('the prompt’s standalone filler examples do not hide progress or defeat the missed-opening reminder', () => {
   for (const [words, substantive] of [
+    ['继续。', false], ['收到，继续。', false], ['好的 👍', false], ['正在处理……', false], ['我继续处理。', false],
+    ['Next.', false], ['OK, working on it.', false], ['👍 Okay, continuing.', false], ['好的，继续核对金额。', true],
+    ['正在处理第 3 批。', true], ['Next: verify the build.', true], ['OK, working on item 2.', true],
     ['现在处理下一部分。', false], ['Okay, continuing.', false], ['Ｎｏｗ the next part!', false],
+    ['我继续。\n正在处理。', false], ['正在处理，请稍候。', false], ['继续。正在处理。', false],
+    ['正在处理，请稍等一下。', false], ['请稍等一下，剩 2 条。', true],
+    ['OK! Working on it. Please wait.', false], ['Sure, continuing… Next.', false],
+    ['正在处理，请稍候。差 2 元。', true], ['我继续。\n正在处理第 3 批。', true],
+    ['OK! Working on it. Invoice 3 is missing.', true], ['请稍候，已收 1 份。', true],
     ['好的，现在处理下一部分。', false], ['收到。\n我继续。', false], ['OK, now the next part.', false],
     ['好的，现在处理下一部分：核对差额。', true], ['OK, now the next part: stock.', true],
     ['现在处理下一部分：核对差额。', true], ['Okay, continuing with invoice 2.', true], ['Now the next part: stock.', true],
@@ -1516,7 +1622,7 @@ test('parallel results are matched once by call id and step, not by completion o
   const first = progress.apply(startProgress(), begin)
   const initial = viewOf(first)
   assert.deepEqual(initial, { turn: 1, step: 1, categories: ['read', 'find'], total: 3, done: 0, failed: 0, cancelled: 0,
-    narrated: false, turnTotal: 3, startedAt: 1000, graceStartedAt: 1000 })
+    narrated: false, turnTotal: 3, startedAt: 1000, graceStartedAt: 1000, previous: null })
   assert.equal(progress.apply(first, begin), first)
   const second = progress.apply(first, resultEvent('b', { error: { code: 'FAILED' } }))
   assert.equal(viewOf(first), initial)
@@ -1536,6 +1642,34 @@ test('parallel results are matched once by call id and step, not by completion o
   assert.equal(progress.apply(next, resultEvent('a')), next, 'a delayed result cannot settle the next batch')
 })
 
+test('quiet batches carry only one completed anonymous summary and never cross a note or turn', () => {
+  const before = [batchEvent([call('private-1'), call('private-2', 'grep'), call('private-3', 'secret-tool')]),
+    resultEvent('private-3', { error: { name: 'AbortError', code: 'ABORTED' } }),
+    resultEvent('private-2', { error: { name: 'Other', message: 'sensitive' } })].reduce(progress.apply, startProgress())
+  const step2 = batchEvent([call('b', 'web_fetch')], { step: 2 }, 200)
+  assert.equal(viewOf(progress.apply(before, step2)).previous, null, 'unfinished calls do not count as returned')
+  const settled = progress.apply(before, resultEvent('private-1'))
+  const second = progress.apply(settled, step2)
+  const view = viewOf(second)
+  assert.deepEqual(view.previous, { categories: ['read', 'find', 'other'], total: 3, failed: 1, cancelled: 1 })
+  assert.doesNotMatch(JSON.stringify(view), /secret|sensitive|private|web_fetch/)
+  assert.equal(view.failed + view.cancelled, 0)
+  const checkpoint = progress.stateSchema.parse(JSON.parse(JSON.stringify(second)))
+  const done = progress.apply(checkpoint, resultEvent('b', { step: 2 }))
+  const third = progress.apply(done, batchEvent([call('c')], { step: 3 }))
+  assert.deepEqual(viewOf(third).previous, { categories: ['web'], total: 1, failed: 0, cancelled: 0 })
+  for (const change of [{ total: 0 }, { total: 4 }, { cancelled: 3 }, { failed: -1 }, { previous: null },
+    { text: 'private' }, { categories: ['private'] }, { categories: ['find', 'find'] }]) {
+    assert.throws(() => progress.wire.viewSchema.parse({ ...view, previous: { ...view.previous, ...change } }))
+  }
+  const note = progress.apply(settled, batchEvent([{ type: 'text', text: '读过三份表。' }, call('d')], { step: 2 }))
+  assert.equal(viewOf(note).previous, null)
+  const after = progress.apply(note, resultEvent('d', { step: 2 }))
+  assert.equal(viewOf(progress.apply(after, batchEvent([call('e')], { step: 3 }))).previous, null)
+  const nextTurn = progress.apply(settled, progressEvent('turn/start', { turn: 2 }))
+  assert.equal(viewOf(progress.apply(nextTurn, batchEvent([call('f')], { turn: 2 }))).previous, null)
+})
+
 test('the reveal window continues across quiet batches but elapsed time belongs to this batch only', () => {
   const first = progress.apply(startProgress(), batchEvent([call('a')], {}, 10))
   const settled = progress.apply(first, resultEvent('a'))
@@ -1553,7 +1687,7 @@ test('the reveal window continues across quiet batches but elapsed time belongs 
   assert.equal(viewOf(rolledBack).graceStartedAt, 1001, 'clock corrections never put the reveal start in the future')
 })
 
-test('an error bypasses the delay through the quiet stretch, not through a note, retry or turn boundary', () => {
+test('an error bypasses the delay through the quiet stretch, not through a note or turn boundary', () => {
   const pending = progress.apply(startProgress(), batchEvent([call('a')], {}, 10))
   const failed = progress.apply(pending, resultEvent('a', { error: { code: 'FAILED' } }))
   const next = progress.apply(failed, batchEvent([call('b')], { step: 2 }, 30))
@@ -1562,13 +1696,26 @@ test('an error bypasses the delay through the quiet stretch, not through a note,
   const settled = progress.apply(next, resultEvent('b', { step: 2 }))
   const note = { type: 'text', text: 'Found both records.' }
   for (const boundary of [batchEvent([note, call('c')], { step: 3 }, 40),
-    batchEvent([note], { step: 3 }, 40), progressEvent('assistant/attempt', { step: 3 }, 40)]) {
+    batchEvent([note], { step: 3 }, 40)]) {
     const after = progress.apply(settled, boundary)
     assert.equal(viewOf(after)?.graceStartedAt ?? null, null)
     assert.equal(viewOf(progress.apply(after, batchEvent([call('d')], { step: 4 }, 60))).graceStartedAt, 1060)
   }
   const reset = progress.apply(settled, progressEvent('turn/start', { turn: 2 }))
   assert.equal(viewOf(progress.apply(reset, batchEvent([call('e')], { turn: 2 }, 80))).graceStartedAt, 1080)
+})
+
+test('a model retry keeps completed silent work visible until text or an explicit end', () => {
+  const batch = progress.apply(startProgress(), batchEvent([call('a')]))
+  const done = progress.apply(batch, resultEvent('a'))
+  const attempt = progressEvent('assistant/attempt', { step: 2 })
+  assert.equal(progress.apply(done, attempt), done)
+  const retry = progress.apply(done, progressEvent('llm/retry', { step: 2 }))
+  assert.equal(viewOf(retry).done, 1)
+  assert.equal(viewOf(progress.apply(retry, batchEvent([call('b')], { step: 2 }, 650))).graceStartedAt, 1000)
+  assert.equal(viewOf(progress.apply(retry, batchEvent([{ type: 'text', text: '结果如下。' }], { step: 2 }))), null)
+  assert.equal(viewOf(progress.apply(retry, progressEvent('turn/end'))), null)
+  assert.equal(viewOf(progress.apply(batch, attempt)), null, 'never keep stale pending work')
 })
 
 test('progress stays private, validates checkpoints, and can resume mid-batch', () => {

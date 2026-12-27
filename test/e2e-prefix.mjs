@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url'
 import { findCli, isolatedEnv, removeDir, runCli } from './e2e-cli.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const task = 'Call list_agents twice in separate steps for the narration prefix check.'
+const batches = 5
+const task = `Run ${batches} separate read-only tool batches for the narration prefix check.`
 const answer = 'PREFIX-OK'
 const tool = 'list_agents'
 const callId = step => `call_prefix_${step}`
@@ -31,8 +32,9 @@ function inspectRequest(body, responses) {
   // Count occurrences, not just messages: two copies can be in the same
   // reminder, or one can escape the reminder's heading entirely.
   function inspectInstruction(value, position) {
-    for (const match of value.matchAll(/最近一轮出现过/gu)) {
-      updates.push({ position, titled: value.lastIndexOf('## 过程叙述提醒', match.index) >= 0 })
+    for (const match of value.matchAll(/最近一轮出现过|进度检查：/gu)) {
+      updates.push({ position, level: match[0] === '进度检查：' ? 2 : 1,
+        titled: value.lastIndexOf('## 过程叙述提醒', match.index) >= 0 })
     }
   }
   inspectInstruction(body.instructions ?? '', -1)
@@ -43,7 +45,7 @@ function inspectRequest(body, responses) {
     if (instruction) inspectInstruction(text(m), i)
     if (responses ? m.type === 'function_call_output' : m.role === 'tool') {
       const id = responses ? m.call_id : m.tool_call_id
-      if (id === callId(1) || id === callId(2)) returned.push(id)
+      if (id?.startsWith('call_prefix_')) returned.push(id)
     }
   }
   return {
@@ -108,7 +110,7 @@ async function run(cli, api, enforce) {
       if (entry) facts.push(entry)
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
       const stream = responses ? responsesStream : completionsStream
-      stream(res, facts.length, entry !== null && facts.length <= 2)
+      stream(res, facts.length, entry !== null && facts.length <= batches)
     } catch {
       if (!res.headersSent) res.writeHead(400)
       res.end()
@@ -137,10 +139,10 @@ async function run(cli, api, enforce) {
     const result = await runCli(cli, ['--profile', profile, '--patch', overlay, task], { cwd: tmp, marker: answer })
     assert.equal(result.status, 0, `${label}: CLI failed after ${facts.length} main requests`)
     assert.ok(result.sawAnswer, `${label}: missing final answer`)
-    assert.equal(facts.length, 3, `${label}: expected two separate tools followed by an answer`)
+    assert.equal(facts.length, batches + 1, `${label}: expected one request per batch, then an answer`)
     for (const [index, current] of facts.entries()) {
       assert.ok(current.sections, `${label}: missing initial plugin sections`)
-      assert.deepEqual(current.returned, [callId(1), callId(2)].slice(0, index), `${label}: missing tool round trip`)
+      assert.deepEqual(current.returned, Array.from({ length: index }, (_, i) => callId(i + 1)), `${label}: missing tool round trip`)
       const previous = facts[index - 1]
       if (previous) {
         const changed = previous.parts.findIndex((hash, i) => current.parts[i] !== hash)
@@ -148,10 +150,12 @@ async function run(cli, api, enforce) {
         assert.ok(previous.prefix === current.prefix, `${label}: instructions or tool definitions changed`)
         assert.equal(changed, -1, `${label}: previously sent message changed`)
       }
-      assert.equal(current.updates.length, enforce && index > 0 ? 1 : 0, `${label}: unexpected escalation count`)
-      if (current.updates.length) {
-        assert.ok(current.updates[0].titled, `${label}: extra line outside the reminder`)
-        assert.ok(current.updates[0].position >= facts[0].parts.length, `${label}: escalation rewrote the prefix`)
+      const expected = !enforce || index === 0 ? [] : index < 4 ? [1] : [1, 2]
+      assert.deepEqual(current.updates.map(u => u.level), expected, `${label}: unexpected reminder at request ${index + 1}`)
+      for (const update of current.updates) {
+        assert.ok(update.titled, `${label}: extra line outside the reminder`)
+        const prior = facts[update.level === 1 ? 0 : 3]
+        assert.ok(update.position >= prior.parts.length, `${label}: escalation rewrote the prefix`)
       }
     }
   } finally {

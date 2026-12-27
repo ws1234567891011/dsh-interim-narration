@@ -96,7 +96,7 @@ function chatSchema(replies) {
 }
 const chatView = { ns: 'ui-chat', revision: 7, schema: chatSchema(true) }
 const mirrorState = { status: 'ready', error: null, view: { writable: true, namespaces: [
-  { ns: 'unrelated', revision: 7, schema: chatSchema(true) }, chatView,
+  { ns: 'unrelated', revision: 7, schema: chatSchema(true) }, chatView, { ns: PLUGIN, ...snapshot },
 ] } }
 const mirrorListeners = new Set()
 const mirror = {
@@ -296,7 +296,7 @@ assert.ok(tree.includes('previewMeta'), 'preview must show a size estimate')
 assert.ok(tree.includes('previewSteps'), 'preview must allow simulating silent tool steps')
 assert.ok(tree.includes('previewIdle'), 'show whether the simulated reminder would trigger')
 const simulation = findNodes(container, node => node.type === 'input' && node.props?.['aria-label']?.endsWith('previewSteps'))[0]
-assert.equal(simulation.props.max, 11, 'the largest short-task exemption must be crossable')
+assert.equal(simulation.props.max, 14, 'the last reminder must be reachable even with the largest exemption')
 assert.ok(simulation.props['aria-description']?.includes('previewThreshold'))
 // Exercise the existing settings component with read-only alternate snapshots.
 // Changing preview eligibility must not reset saved values or require a save.
@@ -323,7 +323,8 @@ for (const lang of ['zh', 'en']) {
   assert.doesNotMatch(controls({ reminder: false })('enforce')['aria-description'], /缓存|cache/i)
   assert.equal(active('escalateAfter').disabled, false)
   assert.equal(active('previewSteps').disabled, false)
-  assert.match(active('previewSteps')['aria-description'], /10.*11/u)
+  assert.match(active('previewSteps')['aria-description'], /10.*11.*14/u)
+  assert.ok(messages[lang].previewFollow)
   for (const key of ['fixedTitle', 'fixedHint', 'fixedEnglish', 'fixedChinese', 'languageHint',
     'previewOff', 'previewNoReminder', 'previewStatic', 'previewAuto']) assert.ok(messages[lang][key], `${lang}: ${key}`)
   for (const [overrides, expected, auto] of [
@@ -384,15 +385,18 @@ for (const minToolCalls of [0, 2, 5, 10]) for (const announcePlan of [true, fals
   const raw = { minToolCalls, announcePlan, escalateAfter }
   const first = Math.max(escalateAfter, announcePlan ? 1 : minToolCalls + 1)
   assert.ok(first <= simulation.props.max)
-  for (const silentSteps of [first - 1, first]) {
+  for (const silentSteps of [first - 1, first, first + 2, first + 3, first + 4]) {
     const local = moduleExports.__preview(raw, { silentSteps })
-    assert.equal(local.reminder.includes('最近一轮出现过'), silentSteps === first)
+    assert.equal(local.reminder.includes('最近一轮出现过'), silentSteps >= first && silentSteps < first + 3)
+    assert.equal(local.reminder.includes('进度检查：'), silentSteps >= first + 3)
     assert.deepEqual(local, hostBuildPreview(hostResolveConfig(raw), { silentSteps }))
   }
 }
 for (const raw of matrix) {
   for (const options of [{}, { silentSteps: 1 }, { silentSteps: 2 }, { silentSteps: 3 }, { language: 'en', silentSteps: 5 },
-    { silentSteps: 1, missedOpening: false, toolCalls: 2 }, { silentSteps: 1, missedOpening: false, toolCalls: 4 }]) {
+    { silentSteps: 1, missedOpening: false, toolCalls: 2 }, { silentSteps: 1, missedOpening: false, toolCalls: 4 },
+    { silentSteps: 4, missedOpening: false, toolCalls: 6, callsBeforeLastThree: 1 },
+    { silentSteps: 4, missedOpening: false, toolCalls: 6, callsBeforeLastThree: 3 }]) {
     const local = moduleExports.__preview(raw, options)
     const host = hostBuildPreview(hostResolveConfig(raw), options)
     assert.deepEqual(local, host, `preview drifted from the host for ${JSON.stringify({ raw, options })}`)
@@ -681,19 +685,36 @@ chatScope.mutate = originalChatMutate
 {
   const hooks = { useState: react.useState, useEffect: react.useEffect, useRef: react.useRef }
   const states = [], writes = [], cleanups = []
-  let index, refresh, finish
+  let index, refresh, finish, fail
   let current = { ...snapshot, value: { ...snapshot.value, language: ' zh-Hans ' } }
+  // This describes both namespaces, just as configForms.describe() does.
+  // Initially omit ensure() to exercise hosts without a refresh API.
+  let refreshError = null, mirrorOverride = null
+  let settingsMirror
+  const shared = {
+    ...mirror,
+    getSnapshot: () => ({ ...mirrorState, error: refreshError, view: {
+      writable: current.writable,
+      namespaces: [chatView, { ns: PLUGIN, revision: current.revision, value: current.value, user: current.user, ...mirrorOverride }],
+    } }),
+  }
+  settingsMirror = shared
   const model = {
     getSnapshot: () => current,
     subscribe(listener) { refresh = listener; return () => { refresh = null } },
-    mutate(ops, revision) { writes.push({ ops, revision }); return new Promise(resolve => { finish = resolve }) },
+    mutate(ops, revision) {
+      writes.push({ ops, revision })
+      return new Promise((resolve, reject) => { finish = resolve; fail = reject })
+    },
   }
   const render = () => {
     index = 0
-    const panel = rendered.type({ ...rendered.props, scope: model })
+    const panel = rendered.type({ ...rendered.props, scope: model, chatMirror: settingsMirror })
     const button = key => findNodes(panel, n => n.type === 'button' && n.children?.[0] === `interimNarration.${key}`)[0].props
     const field = key => findNodes(panel, n => ['input', 'select'].includes(n.type) && n.props['aria-label'] === `interimNarration.${key}`)[0].props
-    return { button, field, text: JSON.stringify(panel) }
+    const reset = key => findNodes(panel, n => n.props?.key === `reset-${key}`)[0].props
+    const notices = findNodes(panel, n => n.props?.role === 'alert' || n.props?.role === 'status').map(n => n.children[0])
+    return { button, field, reset, notices, text: JSON.stringify(panel) }
   }
   try {
     react.useState = init => {
@@ -745,6 +766,198 @@ chatScope.mutate = originalChatMutate
     refresh()
     assert.equal(render().button('fixedEnglish').disabled, true)
     assert.equal(writes.length, 1)
+
+    // A second event can reach the original handlers before React re-renders.
+    current = { ...current, writable: true, user: { style: 'standard' } }
+    refresh()
+    render().field('style').onChange({ currentTarget: { value: 'verbose' } })
+    const frame = render()
+    const save = frame.button('save').onClick()
+    const duplicate = frame.button('save').onClick()
+    const competingReset = frame.reset('style').onClick()
+    assert.equal(writes.length, 2, 'overlapping saves and resets must not queue another write')
+    // A superseded host write can resolve true without updating the mirror.
+    finish(true)
+    await Promise.all([save, duplicate, competingReset])
+    assert.equal(render().field('style').value, 'verbose', 'unconfirmed save must keep the draft')
+    assert.ok(render().notices.includes('interimNarration.narrationUnconfirmed'))
+    assert.ok(!render().notices.includes('interimNarration.saved'))
+    const dropped = render().button('save').onClick()
+    fail(new Error('PRIVATE_TRANSPORT_DETAILS'))
+    await dropped
+    assert.doesNotMatch(render().text, /PRIVATE_TRANSPORT_DETAILS/)
+    assert.ok(render().notices.includes('interimNarration.narrationUnconfirmed'))
+    assert.equal(render().field('style').value, 'verbose')
+    const refused = render().button('save').onClick()
+    finish(false)
+    await refused
+    assert.ok(render().notices.includes('interimNarration.writeRejected'))
+    assert.equal(render().field('style').value, 'verbose')
+    // Equal to the default is not enough: the override must actually be gone.
+    const unclearReset = render().reset('style').onClick()
+    finish(true)
+    await unclearReset
+    assert.ok(render().notices.includes('interimNarration.narrationUnconfirmed'))
+    assert.equal(render().field('style').value, 'verbose')
+    render().field('debug').onChange({ currentTarget: { checked: true } })
+    const confirmedReset = render().reset('style').onClick()
+    current = { ...current, revision: 5, user: {} }
+    refresh()
+    finish(true)
+    await confirmedReset
+    assert.ok(render().notices.includes('interimNarration.resetDone'))
+    assert.equal(render().field('style').value, 'standard')
+    assert.equal(render().field('debug').checked, true)
+    const confirmed = render().button('save').onClick()
+    assert.deepEqual(writes.at(-1), { revision: 5, ops: [{ op: 'set', path: ['debug'], value: true }] })
+    current = { ...current, revision: 6, user: { debug: true }, value: { ...current.value, debug: true } }
+    refresh()
+    finish(true)
+    await confirmed
+    assert.ok(render().notices.includes('interimNarration.saved'))
+    assert.equal(render().button('save').disabled, true)
+    const stale = render()
+    current = { ...current, revision: 7, user: {}, value: { ...current.value, debug: false } }
+    refresh()
+    assert.ok(!render().notices.includes('interimNarration.saved'), 'a newer revision must retire the old success')
+    const count = writes.length
+    const late = stale.button('resetAll').onClick()
+    assert.equal(writes.length, count, 'a stale page must not submit a reset')
+    await late
+    assert.ok(render().notices.includes('interimNarration.narrationChanged'))
+
+    // Reset first, then Save in the same frame. A competing window has
+    // changed another edited field by the time the reset is acknowledged.
+    render().field('style').onChange({ currentTarget: { value: 'verbose' } })
+    render().field('debug').onChange({ currentTarget: { checked: true } })
+    const resetFrame = render()
+    const resetting = resetFrame.reset('debug').onClick()
+    const blockedSave = resetFrame.button('save').onClick()
+    assert.equal(writes.length, count + 1)
+    current = { ...current, revision: 9, user: { style: 'concise' }, value: { ...current.value, style: 'concise' } }
+    refresh()
+    finish(true)
+    await Promise.all([resetting, blockedSave])
+    assert.equal(render().field('debug').checked, false)
+    assert.equal(render().field('style').value, 'verbose')
+    assert.match(render().text, /changedElsewhere/)
+    assert.equal(render().button('save').disabled, true, 'a reset must not silently rebase a conflicting draft')
+    render().button('keepEdits').onClick()
+
+    // An older write can settle without a mirror update. One fresh read
+    // should confirm the actual values, without replaying the write.
+    const reads = []
+    shared.ensure = async options => {
+      reads.push(options)
+      current = { ...current, revision: 10, user: { style: 'verbose' }, value: { ...current.value, style: 'verbose' } }
+      refresh()
+    }
+    const delayed = render().button('save').onClick()
+    assert.deepEqual(writes.at(-1), { revision: 9, ops: [{ op: 'set', path: ['style'], value: 'verbose' }] })
+    finish(true)
+    await delayed
+    assert.deepEqual(reads, [{ refresh: true }])
+    assert.equal(writes.length, count + 2)
+    assert.ok(render().notices.includes('interimNarration.saved'))
+    assert.equal(render().button('save').disabled, true)
+
+    // A failed revalidation retains ready data. Even a matching value must
+    // not be reported as saved if the refresh itself failed.
+    render().field('style').onChange({ currentTarget: { value: 'standard' } })
+    shared.ensure = async options => {
+      reads.push(options)
+      refreshError = 'PRIVATE_REFRESH_DETAILS'
+      current = { ...current, revision: 11, user: {}, value: { ...current.value, style: 'standard' } }
+      refresh()
+    }
+    const uncertain = render().button('save').onClick()
+    finish(true)
+    await uncertain
+    assert.equal(reads.length, 2)
+    assert.equal(writes.length, count + 3)
+    assert.ok(render().notices.includes('interimNarration.narrationUnconfirmed'))
+    assert.ok(!render().notices.includes('interimNarration.saved'))
+    assert.doesNotMatch(render().text, /PRIVATE_REFRESH_DETAILS/)
+    assert.equal(render().button('discard').disabled, false, 'the unconfirmed edit is retained')
+
+    // The controller can retain a previous decoded value when the incoming
+    // view is malformed. A ready form alone cannot vouch for that view.
+    refreshError = null
+    render().button('discard').onClick()
+    for (const mismatch of ['missing', 'revision', 'value', 'override']) {
+      render().field('debug').onChange({ currentTarget: { checked: true } })
+      const priorReads = reads.length, priorWrites = writes.length
+      shared.ensure = async options => { reads.push(options) }
+      const resetting = render().reset('debug').onClick()
+      current = { ...current, revision: current.revision + 1 }
+      mirrorOverride = {
+        missing: { ns: 'another-plugin' },
+        revision: { revision: current.revision - 1 },
+        value: { value: { ...current.value, debug: true } },
+        override: { user: { debug: false } },
+      }[mismatch]
+      refresh()
+      finish(true)
+      await resetting
+      assert.ok(render().notices.includes('interimNarration.narrationUnconfirmed'), mismatch)
+      assert.equal(render().field('debug').checked, true, 'do not drop an unverified reset target')
+      assert.equal(reads.length, priorReads + 1)
+      assert.equal(writes.length, priorWrites + 1)
+      mirrorOverride = null
+      render().button('discard').onClick()
+    }
+    // A competing override may leave the effective value unchanged. The
+    // local draft must not acquire permission to overwrite it implicitly.
+    render().field('style').onChange({ currentTarget: { value: 'verbose' } })
+    const resetOther = render().reset('debug').onClick()
+    current = { ...current, revision: current.revision + 1, user: { style: current.value.style } }
+    refresh()
+    finish(true)
+    await resetOther
+    assert.equal(render().field('style').value, 'verbose')
+    assert.match(render().text, /changedElsewhere/)
+    assert.equal(render().button('save').disabled, true)
+
+    // A reconnected host can reuse a revision. The current form and describe
+    // mirror agree, but the draft was created against a different value.
+    render().button('discard').onClick()
+    render().field('style').onChange({ currentTarget: { value: 'verbose' } })
+    const beforeReconnect = writes.length
+    const oldFrame = render()
+    current = { ...current, value: { ...current.value, style: 'concise' }, user: { style: 'concise' } }
+    refresh()
+    assert.match(render().text, /changedElsewhere/, 'revision reuse must not hide an edited field change')
+    assert.equal(render().button('save').disabled, true)
+    await oldFrame.button('save').onClick()
+    assert.equal(writes.length, beforeReconnect)
+    render().button('keepEdits').onClick()
+    assert.equal(render().button('save').disabled, false)
+    assert.equal(render().field('style').value, 'verbose')
+
+    // A stale shared document should recover by reading only. It must not
+    // submit the action that was clicked against an unverified view.
+    refreshError = 'PRIVATE_STALE_DOCUMENT'
+    const beforeRecovery = reads.length
+    shared.ensure = async options => { reads.push(options); refreshError = null; refresh() }
+    await render().button('save').onClick()
+    assert.equal(writes.length, beforeReconnect)
+    assert.equal(reads.length, beforeRecovery + 1)
+    assert.ok(render().notices.includes('interimNarration.narrationChanged'))
+    assert.equal(render().field('style').value, 'verbose')
+
+    // Older clients expose only the form. Confirm from its resolved values;
+    // never require an optional describe service to save a valid edit.
+    settingsMirror = null
+    const finalSave = render().button('save').onClick()
+    assert.equal(writes.length, beforeReconnect + 1)
+    current = { ...current, revision: current.revision + 1, value: { ...current.value, style: 'verbose' }, user: { style: 'verbose' } }
+    refresh()
+    finish(true)
+    await finalSave
+    assert.ok(render().notices.includes('interimNarration.saved'))
+    current = { ...current, value: { ...current.value, style: 'standard' }, user: {} }
+    refresh()
+    assert.ok(!render().notices.includes('interimNarration.saved'), 'a reused revision cannot keep stale success feedback')
   } finally {
     for (const cleanup of cleanups) cleanup()
     Object.assign(react, hooks)
@@ -765,7 +978,9 @@ const reviewed = reconcileDraft(secondEdit, nextSnapshot)
 assert.equal(reviewed.revision, 4)
 assert.deepEqual(reviewed.fields, { style: 'verbose', debug: true })
 const afterReset = reconcileDraft(reviewed, { ...nextSnapshot, revision: 5 }, ['debug'])
-assert.deepEqual(afterReset, { revision: 5, fields: { style: 'verbose' } }, 'reset keeps unrelated edits')
+assert.equal(afterReset.revision, 5)
+assert.equal(afterReset.base.revision, 5)
+assert.deepEqual(afterReset.fields, { style: 'verbose' }, 'reset keeps unrelated edits')
 assert.equal(reconcileDraft(afterReset, nextSnapshot, ['style']), null)
 assert.equal(editDraft(firstEdit, snapshot, 'style', 'standard'), null, 'reverting a change removes the draft')
 assert.deepEqual(draftOps(editDraft(null, snapshot, 'maxSentences', undefined)), [{ op: 'unset', path: ['maxSentences'] }])
@@ -1228,6 +1443,7 @@ control.close()
   assert.equal(visible({}, { ...row, done: 1, failed: 1, cancelled: 1 }), false)
   const legacy = { ...row }
   delete legacy.cancelled
+  delete legacy.previous
   assert.equal(visible({}, legacy), true, 'a host without the cancelled counter still works')
   assert.equal(visible({}, { ...row, total: NaN }), false)
   for (const graceStartedAt of [-1, 1.5, row.startedAt + 1, 'private']) {
@@ -1244,6 +1460,30 @@ control.close()
     assert.equal(current(override), null, 'missing data, stale sessions and live replies hide the strip')
   }
   assert.ok(current(), 'silent batch has a progress strip')
+  // 0.4 publishes streaming assistant nodes, not legacy.partial. Only the
+  // visible reply after this batch can take over from live tool progress.
+  const prose = [{ kind: 'text', text: '已核对两份记录。' }]
+  const modern = ({ turn = 1, step = 2, status = 'running', visibility = 'visible', blocks = prose } = {}) => {
+    const data = { turn, step, status, blocks }
+    return {
+      timeline: { turnOrder: [turn], turns: new Map([[turn, { steps: [{ step, data: new Map([['assistant-step', data]]) }] }]]) },
+      locations: { getStep: (t, n) => t === turn && n === step ? ['a'] : [] },
+      nodes: new Map([['a', { kind: 'assistant-step', visibility, data }]]),
+    }
+  }
+  const withChat = chat => current({ useChat: select => select(chat) })
+  assert.equal(withChat(modern()), null, '0.4 visible streaming reply replaces the strip')
+  assert.equal(withChat({ ...modern(), timeline: { turns: [] }, ...partial(prose) }), null,
+    'hosts without a turn lookup can still use their legacy partial reply')
+  for (const chat of [
+    { ...modern(), timeline: { turns: {} } },
+    { ...modern(), timeline: { turns: new Map([[1, { steps: {} }]]) } },
+    modern({ turn: 2 }), modern({ step: 1 }), modern({ status: 'settled' }), modern({ status: 'interrupted' }),
+    modern({ visibility: 'hidden' }), modern({ blocks: [{ kind: 'text', text: '  ' }] }),
+    modern({ blocks: [{ kind: 'reasoning', get text() { throw new Error('private') } }, { kind: 'tool-call' }] }),
+    { legacy: { partial: { turn: 0, step: 3, blocks: prose } } },
+    { legacy: { partial: { turn: 1, step: 1, blocks: prose } } },
+  ]) assert.ok(withChat(chat), 'unrelated, hidden or empty content must not suppress progress')
   const one = emit('tool/result', { message: { toolCallId: 'r2', isError: true } })
   const bar = findNodes(current(), n => n.type === 'progress')
   assert.equal(bar.length, 1)
@@ -1277,6 +1517,9 @@ control.close()
     const t = key => messages[lang][key]
     const labels = progressLabels(t, one)
     assert.match(labels.count, /1\/2/)
+    assert.match(labels.phase, lang === 'zh' ? /还有 1 次调用未返回/ : /1 pending/i)
+    assert.match(progressLabels(t, row).phase, lang === 'zh' ? /已发起 2 次调用/ : /2 calls requested/i)
+    assert.equal(progressLabels(t, done).phase, '', 'a completed batch should not say it is still working')
     assert.match(labels.failed, /1/)
     assert.equal(labels.cancelled, '')
     assert.equal(progressLabels(t, legacy).cancelled, '')
@@ -1292,12 +1535,40 @@ control.close()
     assert.doesNotMatch(multi, /\{\w+\}|undefined/)
     assert.doesNotMatch(JSON.stringify(labels), /DO_NOT_RENDER|\{\w+\}|undefined/)
   }
-  msg(2, note, tool('r3'))
+  const next = msg(2, { type: 'text', text: '我继续。正在处理。' }, tool('check', 'grep'))
+  const nextMobile = current({ useMobile: () => true })
+  assert.ok(nextMobile, 'two empty transitions cannot suppress the next batch')
+  for (const strip of [nextMobile, current()]) {
+    const announcements = findNodes(strip, n => n.props?.role === 'status')
+    assert.equal(announcements.length, 1)
+    assert.match(JSON.stringify(strip), /progressPrevious/)
+    assert.match(JSON.stringify(announcements[0]), /progressCurrent.*progressRequestedOne/)
+    assert.doesNotMatch(JSON.stringify(announcements[0]), /progressPrevious|progressFailed/)
+  }
+  assert.doesNotMatch(JSON.stringify(nextMobile), /DO_NOT_RENDER/)
+  for (const lang of ['zh', 'en']) {
+    const t = key => messages[lang][key]
+    const labels = progressLabels(t, next)
+    assert.equal(labels.action, t('actionFind'))
+    assert.equal(labels.failed, '')
+    assert.ok(labels.previous.includes(t('actionRead')))
+    assert.match(labels.previous, lang === 'zh' ? /上批.*2.*1 次报错/ : /previous.*2.*errors: 1/i)
+    const cancelledPrevious = { ...next.previous, failed: 0, cancelled: 1 }
+    assert.match(progressLabels(t, { ...next, previous: cancelledPrevious }).previous,
+      lang === 'zh' ? /1 次取消/ : /cancelled: 1/i)
+    assert.equal(progressLabels(t, legacy).previous, '')
+    for (const bad of [{ categories: null }, { total: 'private' }, { failed: 6 }, { cancelled: -1 }]) {
+      assert.equal(progressLabels(t, { ...next, previous: { ...next.previous, ...bad } }).previous, '')
+    }
+    assert.doesNotMatch(labels.previous, /成功|success|\{\w+\}|undefined/i)
+  }
+  emit('tool/result', { step: 2, message: { toolCallId: 'check' } })
+  msg(3, note, tool('r3'))
   assert.equal(current(), null, 'the assistant has already reported this batch')
-  msg(3, tool('r4', 'DO_NOT_RENDER'))
+  msg(4, tool('r4', 'DO_NOT_RENDER'))
   assert.ok(current(), 'silence after an intervening note is a fresh batch')
   assert.doesNotMatch(JSON.stringify(current()), /DO_NOT_RENDER/)
-  msg(4, note)
+  msg(5, note)
   assert.equal(current(), null, 'answer clears before turn/end')
   emit('turn/end')
   assert.equal(current(), null)

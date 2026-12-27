@@ -4,14 +4,10 @@
 # 插件的“挂载声明”。DSH 启动时按 bundle 层栈叠加各插件 patch，本文件把下面
 # 这一行插入 profile 的配置树；行里的 config 就是插件配置的初始值。
 #
-# 图省事可以只改一次：下面的字段（enabled / style / maxSentences /
-# minToolCalls / language / debug / reportBlockers / ackSteering /
-# announcePlan / reminder / enforce / escalateAfter）都可以在
-# 「插件 → dsh-interim-narration → 配置」里直接改，保存后立即生效；
-# 同一页底部还能把「工作步骤展示 / 收起时机」一键调成过程全程可见。
-# 0.6.0 起：maxSentences 填 0 表示跟随档位（2/3/5 句），language 填 auto
-# 会跟随你最近一条消息的语言；表单按「基本 / 开场与提醒 / 进阶 / 聊天里的显示」分区。
-# 只有 order、text、extra、logFile 这类安装期选项才需要编辑本文件并重载。
+# 打开「设置 → 过程叙述」调整叙述、静默提醒和工具进度，保存后从下一轮使用。
+# 「显示」页仅在用户操作时修改聊天偏好，改动立即生效。
+# maxSentences 填 0 跟随档位（2/3/5 句）；language 填 auto 按轮判断语言。
+# order、text、extra、logFile 等安装期参数可在 profile 覆盖层中配置并重载。
 #
 # 安装（本地目录，未发布到 npm 时）：
 #   dsh plugin --profile desktop add link:C:\path\to\dsh-interim-narration

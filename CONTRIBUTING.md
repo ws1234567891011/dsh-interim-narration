@@ -27,7 +27,9 @@ npm test
 
 `npm run test:e2e`、`npm run test:e2e:subagent` 和 `npm run test:e2e:prefix` 通过真实 DSH 启动器访问本机模拟端点。可用 `DSH_CLI` 指定启动器；设置 `DSH_E2E_REQUIRED=1` 可避免因找不到 DSH 而跳过。三项均使用临时配置和模拟密钥，不需要真实模型额度。
 
-前缀测试对 `openai-completions` 和 `openai-responses` 各跑两组。固定中文，分别开启和关闭加压，每组让主代理分两批调用 `list_agents`。比较指令、工具定义和每条已发消息的摘要，检查三次请求中的加压说明累计次数为 `0 → 1 → 1` 或 `0 → 0 → 0`。日志不输出请求原文。这里验证的是请求序列，不是提供方的缓存命中率。
+前缀测试对 `openai-completions` 和 `openai-responses` 各跑两组。固定中文，分别开启和关闭加压，每组让主代理分五批调用 `list_agents`。比较指令、工具定义和每条已发消息的摘要，检查六次请求中的加压说明累计次数为 `0 → 1 → 1 → 1 → 2 → 2` 或始终为零。日志不输出请求原文。这里验证的是请求序列，不是提供方的缓存命中率。
+
+设置页预览假设每批一次调用。用 `buildReminderText` 或 `buildPreview` 模拟连续静默的并行批次时，除 `silentSteps` 和累计 `toolCalls` 外，还可传 `callsBeforeLastThree`，表示最后三批之前的累计调用数；省略时按最后三批各一次计算。运行时直接按事件计数，无需推算。
 
 ## 可选：比较真实模型的叙述效果
 

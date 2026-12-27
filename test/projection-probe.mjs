@@ -17,8 +17,14 @@ function checkBatch(view, { tool, firstTime, ...batch }, phase) {
   if (view === null || typeof view !== 'object' || Array.isArray(view)) return 'missing batch'
   if (typeof view.narrated !== 'boolean') return 'invalid narrated'
   if (!Array.isArray(view.categories) || view.categories.length !== 1 || view.categories[0] !== tool.category) return 'invalid categories'
+  const prior = view.previous
+  if (batch.turnTotal === 1) {
+    if (prior !== null) return 'stale previous batch'
+  } else if (!prior || Reflect.ownKeys(prior).length !== 4 || !Array.isArray(prior.categories) ||
+      prior.categories.length !== 1 || prior.categories[0] !== tools[0].category || prior.total !== 1 ||
+      prior.failed !== 0 || prior.cancelled !== 0) return 'invalid previous batch'
   const expected = {
-    ...batch, categories: view.categories, total: 1,
+    ...batch, categories: view.categories, total: 1, previous: prior,
     done: phase === 'result' ? 1 : 0, failed: 0, cancelled: 0,
     narrated: view.narrated, graceStartedAt: view.narrated ? null : firstTime,
   }

@@ -177,6 +177,7 @@ for (const scenario of [
   { name: 'missed-opening', announcePlan: true, opening: '', escalate: true, narrated: false },
   { name: 'ack-only', announcePlan: true, opening: 'OK!', escalate: true, narrated: false },
   { name: 'filler-only', announcePlan: true, opening: 'OK, now the next part.', escalate: true, narrated: false },
+  { name: 'emoji-and-transition', announcePlan: true, opening: '好的 👍，继续。', escalate: true, narrated: false },
   { name: 'short-quiet', announcePlan: false, opening: '', escalate: false, narrated: false, twoBatches: true },
   { name: 'already-narrated', announcePlan: true, opening: 'Checking with a helper.', escalate: false, narrated: true },
 ]) {
