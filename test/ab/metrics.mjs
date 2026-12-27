@@ -23,7 +23,8 @@ export function observeRun() {
         else if (!calls && block.type === 'text') before += block.text
       }
       const value = normalise(before)
-      const note = /[\p{L}\p{N}]/u.test(value) && !/^(好的?|收到|明白了?|可以|我继续|好的我继续|ok(?:ay)?|sure|gotit|understood)$/u.test(value)
+      const filler = /^(?:好的?|收到|明白了?|可以|ok(?:ay)?|sure|gotit|understood)?(?:我继续|现在处理下一部分|continuing|nowthenextpart)?$/u
+      const note = /[\p{L}\p{N}]/u.test(value) && !filler.test(value)
       if (!calls) {
         if (note) streak = 0
         return

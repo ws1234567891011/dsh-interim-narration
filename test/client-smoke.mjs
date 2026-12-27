@@ -430,7 +430,8 @@ const commandLabels = command.ui.searchLabels()
 assert.equal(typeof commandLabels.placeholder, 'string')
 const commandRows = await command.ui.options()
 assert.ok(commandRows.some((row) => row.id === 'style:standard' && row.active === true), 'active style row must be marked')
-assert.ok(commandRows.some((row) => row.id === 'toggle-enable'))
+const pause = commandRows.find(row => row.group?.name === 'switch')
+assert.equal(pause.label, 'interimNarration.commandTurnOff')
 assert.ok(commandRows.some((row) => row.id === 'display-visible'))
 assert.ok(commandRows.some((row) => row.id === 'display-default'))
 
@@ -441,13 +442,27 @@ assert.ok(
   ])),
   '/narration style pick must write the narration namespace',
 )
-await command.ui.onSelect({ id: 'toggle-enable' })
+await command.ui.onSelect(pause)
 assert.ok(
   calls.some(([k, ops]) => k === 'mutate' && JSON.stringify(ops) === JSON.stringify([
     { op: 'set', path: ['enabled'], value: false },
   ])),
-  '/narration toggle must flip enabled',
+  '/narration pause must turn narration off',
 )
+// An already-open menu must still mean what the user saw, even when a second
+// window applied that action in the meantime. Avoid creating redundant overrides.
+snapshot.value.enabled = false
+const resume = (await command.ui.options()).find(row => row.group?.name === 'switch')
+assert.equal(resume.label, 'interimNarration.commandTurnOn')
+const beforeStalePause = calls.length
+await command.ui.onSelect(pause)
+assert.equal(calls.length, beforeStalePause, 'stale Pause must not turn narration back on')
+await command.ui.onSelect(resume)
+assert.deepEqual(calls.at(-1), ['mutate', [{ op: 'set', path: ['enabled'], value: true }], 3])
+snapshot.value.enabled = true
+const beforeStaleResume = calls.length
+await command.ui.onSelect(resume)
+assert.equal(calls.length, beforeStaleResume, 'stale Resume must not pause narration')
 await command.ui.onSelect({ id: 'display-visible' })
 assert.ok(
   calls.some(([k, ops]) => k === 'chat-mutate' && JSON.stringify(ops) === JSON.stringify([
@@ -466,12 +481,12 @@ const reject = async () => { attempts++; return false }
 scope.mutate = chatScope.mutate = reject
 await assert.rejects(command.ui.onSelect({ id: 'style:verbose' }), /interimNarration\.writeRejected/)
 scope.set = reject
-await assert.rejects(command.ui.onSelect({ id: 'toggle-enable' }), /interimNarration\.writeRejected/)
+await assert.rejects(command.ui.onSelect(pause), /interimNarration\.writeRejected/)
 await assert.rejects(command.ui.onSelect({ id: 'display-visible' }), /interimNarration\.writeRejected/)
 await collapseButton.props.onClick()
 assert.equal(attempts, 4, 'each rejected action must attempt the write once')
 snapshot.status = chatSnapshot.status = 'loading'
-await assert.rejects(command.ui.onSelect({ id: 'toggle-enable' }), /writeRejected/)
+await assert.rejects(command.ui.onSelect(pause), /writeRejected/)
 await assert.rejects(command.ui.onSelect({ id: 'display-default' }), /commandDisplayUnavailable/)
 await expandButton.props.onClick()
 assert.equal(attempts, 4, 'loading snapshots must not be written')
@@ -691,6 +706,13 @@ control.close()
   assert.equal(visible({ announcePlan: false, minToolCalls: 1 }), true)
   assert.equal(visible({}, { ...row, done: 3 }), false)
   assert.equal(visible({}, { ...row, failed: 1 }), false)
+  for (const cancelled of [-1, 0.5, 1, '1', null]) {
+    assert.equal(visible({}, { ...row, cancelled }), false, 'invalid cancelled count')
+  }
+  assert.equal(visible({}, { ...row, done: 1, failed: 1, cancelled: 1 }), false)
+  const legacy = { ...row }
+  delete legacy.cancelled
+  assert.equal(visible({}, legacy), true, 'a host without the cancelled counter still works')
   assert.equal(visible({}, { ...row, total: NaN }), false)
   for (const graceStartedAt of [-1, 1.5, row.startedAt + 1, 'private']) {
     assert.equal(visible({}, { ...row, graceStartedAt }), false)
@@ -719,6 +741,10 @@ control.close()
     'narrow view keeps the accessible counts, not the extra meter or timer')
   const done = emit('tool/result', { message: { toolCallId: 'r1' } })
   assert.equal(findNodes(current(), n => n.type === 'progress').length, 0)
+  const cancelled = { ...row, done: 1, cancelled: 1 }
+  const cancelledMobile = current({ useMobile: () => true, useProjection: () => cancelled })
+  assert.match(JSON.stringify(cancelledMobile), /progressCancelled/)
+  assert.doesNotMatch(JSON.stringify(cancelledMobile), /progressFailed/)
   // The host offers the entire conversation width. Both the strip itself
   // and every wrapped line must be centered without fixed screen offsets.
   for (const strip of [mobile, current(), current({ useProjection: () => one })]) {
@@ -736,6 +762,12 @@ control.close()
     const labels = progressLabels(t, one)
     assert.match(labels.count, /1\/2/)
     assert.match(labels.failed, /1/)
+    assert.equal(labels.cancelled, '')
+    assert.equal(progressLabels(t, legacy).cancelled, '')
+    const mixed = progressLabels(t, { ...done, cancelled: 1 })
+    assert.match(mixed.failed, /1/)
+    assert.equal(mixed.cancelled, lang === 'zh' ? '1 次取消' : 'Cancelled: 1')
+    assert.equal(mixed.waiting, '', 'a cancelled batch may be draining, not awaiting another answer')
     assert.equal(labels.waiting, '')
     assert.ok(progressLabels(t, done).waiting)
     assert.equal(progressLabels(t, { ...done, categories: ['DO_NOT_RENDER'] }).action, t('actionOther'))
@@ -801,6 +833,9 @@ control.close()
     cleanup()
     assert.ok(show({ ...resumed, graceStartedAt: null }), 'after an earlier error the strip stays visible')
     assert.equal(pending.size, 0)
+    assert.equal(show({ ...fresh, done: 1, cancelled: 1 }), null, 'cancelling does not trigger a red flash')
+    assert.deepEqual([...pending.keys()], [500])
+    cleanup()
     assert.ok(show({ ...fresh, done: 1, failed: 1 }), 'failures bypass the grace period')
     assert.equal(pending.size, 0, 'an error does not need a delayed second reveal')
     assert.equal(show({ ...fresh, startedAt: now + 60000 }), null)

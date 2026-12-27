@@ -24,7 +24,7 @@ Those paragraphs are progress notes for you, not the model's private reasoning.
 
 > Tool activity · File reads, Search · Returned 2/3 · Errors: 1
 
-Two of three calls in this batch returned, one with an error. This is not a percentage of the whole task. A command returning does not mean the tests passed. Once all calls return, the strip says “Waiting for the assistant”. It goes away when the assistant replies or the turn stops. It never inserts a chat message.
+Two of three calls in this batch returned, one with an error. This is not a percentage of the whole task. A command returning does not mean the tests passed. Calls marked as cancelled by DSH count toward the returned total, but are listed separately from errors. When all calls return without cancellations, the strip says “Waiting for the assistant”. It goes away when the assistant replies or the turn ends. It never inserts a chat message.
 
 The strip is centered above the input. Consecutive batches without a note share one half-second delay, even if you switch away and back. On desktop, the elapsed label appears after 10 seconds. It measures the current batch only, including the wait for the assistant to respond.
 
@@ -79,7 +79,9 @@ The fields you'll actually touch:
 
 By default, the assistant can say “I’ll compare the amounts in the two spreadsheets”, read both, then give the differences. It need not narrate each read. With the opening off, the same short task needs no progress notes.
 
-The plugin counts top-level calls recorded by DSH. Three calls in one step count as three calls but one batch. A single wrapper counts once, regardless of its internals. An opening must precede the first call; a bare acknowledgement such as “OK” doesn’t count. A standalone reply breaks a silent streak without being counted as tool progress. This heuristic cannot judge how useful a note is.
+The plugin counts top-level calls recorded by DSH. Three calls in one step count as three calls but one batch. A single wrapper counts once, regardless of its internals. An opening must precede the first call. “OK” or “Okay, continuing” alone doesn't count, but “Okay, continuing with invoice 2” does. A substantive standalone reply breaks a silent streak without being counted as tool progress. This heuristic cannot judge how useful a note is.
+
+Type `/narration` in the composer to pause or enable narration, change the level of detail or apply a display preset. If another window has already paused narration, selecting “Pause” won't turn it back on.
 
 `order`, `text`, `extra` and `logFile` are install-time options — edit `cordis.patch.yml` in your profile for those.
 

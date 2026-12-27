@@ -19,7 +19,7 @@ function checkBatch(view, { tool, firstTime, ...batch }, phase) {
   if (!Array.isArray(view.categories) || view.categories.length !== 1 || view.categories[0] !== tool.category) return 'invalid categories'
   const expected = {
     ...batch, categories: view.categories, total: 1,
-    done: phase === 'result' ? 1 : 0, failed: 0,
+    done: phase === 'result' ? 1 : 0, failed: 0, cancelled: 0,
     narrated: view.narrated, graceStartedAt: view.narrated ? null : firstTime,
   }
   if (Reflect.ownKeys(view).length !== Object.keys(expected).length) return 'unexpected wire fields'

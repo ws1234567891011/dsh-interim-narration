@@ -1362,6 +1362,55 @@ const resultEvent = (id, data = {}) => progressEvent('tool/result', { message: {
 const startProgress = () => progress.apply(progress.init({}), progressEvent('turn/start'))
 const viewOf = state => progress.wire.viewSchema.parse(progress.wire.view(progress.stateSchema.parse(state)))
 
+test('the prompt’s standalone filler examples do not hide progress or defeat the missed-opening reminder', () => {
+  for (const [words, substantive] of [
+    ['现在处理下一部分。', false], ['Okay, continuing.', false], ['Ｎｏｗ the next part!', false],
+    ['好的，现在处理下一部分。', false], ['收到。\n我继续。', false], ['OK, now the next part.', false],
+    ['好的，现在处理下一部分：核对差额。', true], ['OK, now the next part: stock.', true],
+    ['现在处理下一部分：核对差额。', true], ['Okay, continuing with invoice 2.', true], ['Now the next part: stock.', true],
+  ]) {
+    const text = { type: 'text', text: words }
+    const event = batchEvent([text, call('a')])
+    const tracker = createNarrationTracker()
+    tracker.observe('a', event, resolveConfig({}))
+    assert.equal(tracker.state('a').opened, substantive, words)
+    assert.equal(tracker.escalationSteps('a'), substantive ? 0 : 1, words)
+    const probe = observeRun()
+    probe.commit(event.data.message.content)
+    assert.equal(probe.snapshot().opening, substantive, words)
+    const split = [words.slice(0, 3), words.slice(3)].map(text => ({ type: 'text', text }))
+    for (const e of [event, batchEvent([...split, call('a')]), batchEvent([call('a'), text])]) {
+      assert.equal(viewOf(progress.apply(startProgress(), e)).narrated, substantive, words)
+    }
+  }
+})
+
+test('cancellation settles only its own call and cannot reveal the strip as a failure', () => {
+  const first = progress.apply(startProgress(), batchEvent([call('a'), call('b'), call('c')]))
+  const abort = (id, code) => resultEvent(id, { error: { name: 'AbortError', code, reason: 'private' },
+    message: { toolCallId: id, isError: true } })
+  const stopped = progress.apply(first, abort('a', 'ABORTED'))
+  assert.equal(viewOf(stopped).failed, 0, 'stopping a tool is not a failure')
+  assert.equal(viewOf(stopped).cancelled, 1)
+  assert.equal(viewOf(stopped).done, 1)
+  assert.equal(viewOf(stopped).graceStartedAt, 1000)
+  assert.equal(progress.apply(stopped, abort('a', 'ABORTED')), stopped)
+  const restored = progress.stateSchema.parse(JSON.parse(JSON.stringify(stopped)))
+  const skipped = progress.apply(restored, abort('b', 'ABORTED_BEFORE_DISPATCH'))
+  assert.deepEqual(skipped.pending, ['c'])
+  assert.equal(viewOf(skipped).cancelled, 2)
+  assert.equal(viewOf(skipped).graceStartedAt, 1000)
+  assert.doesNotMatch(JSON.stringify(skipped), /private|AbortError|ABORTED/)
+  const finished = progress.apply(skipped, resultEvent('c', { error: { name: 'TimeoutError', code: 'TIMEOUT' } }))
+  assert.deepEqual(viewOf(finished), { ...viewOf(skipped), done: 3, failed: 1, graceStartedAt: null })
+  assert.throws(() => progress.wire.viewSchema.parse({ ...viewOf(finished), cancelled: 3 }))
+  assert.equal(viewOf(progress.apply(finished, batchEvent([call('d')], { step: 2 }))).cancelled, 0)
+  assert.equal(viewOf(progress.apply(skipped, progressEvent('turn/end'))), null)
+  for (const error of [{ name: 'AbortError', code: 'TIMEOUT' }, { name: 'OtherError', code: 'ABORTED' }]) {
+    assert.equal(viewOf(progress.apply(first, resultEvent('a', { error }))).failed, 1, 'unknown errors stay visible')
+  }
+})
+
 test('progress registers on the optional projection service without altering prompt output', async () => {
   const { ctx } = fakeCtx()
   let registration, installed
@@ -1380,7 +1429,7 @@ test('parallel results are matched once by call id and step, not by completion o
   const begin = batchEvent([call('a'), call('b'), call('c', 'grep')])
   const first = progress.apply(startProgress(), begin)
   const initial = viewOf(first)
-  assert.deepEqual(initial, { turn: 1, step: 1, categories: ['read', 'find'], total: 3, done: 0, failed: 0,
+  assert.deepEqual(initial, { turn: 1, step: 1, categories: ['read', 'find'], total: 3, done: 0, failed: 0, cancelled: 0,
     narrated: false, turnTotal: 3, startedAt: 1000, graceStartedAt: 1000 })
   assert.equal(progress.apply(first, begin), first)
   const second = progress.apply(first, resultEvent('b', { error: { code: 'FAILED' } }))
