@@ -23,11 +23,12 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/entry-smoke.mjs && node test/smoke.mjs && node test/client-smoke.mjs && node test/pack-smoke.mjs",
+    "test": "node test/entry-smoke.mjs && node test/smoke.mjs && node test/client-smoke.mjs && node test/pack-smoke.mjs && node test/release-smoke.mjs",
     "test:entry": "node test/entry-smoke.mjs",
     "test:host": "node test/smoke.mjs",
     "test:client": "node test/client-smoke.mjs",
     "test:pack": "node test/pack-smoke.mjs",
+    "test:release": "node test/release-smoke.mjs",
     "release:check": "node test/release-check.mjs",
     "test:e2e": "node test/e2e.mjs",
     "test:e2e:subagent": "node test/e2e-subagent.mjs",

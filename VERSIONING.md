@@ -19,25 +19,29 @@
 
 ## 每次发布必须做的四件事
 
-1. **CHANGELOG.md**：在顶部加 `## <version>`，至少写清「改了什么、用户要不要做动作、有没有兼容性影响」。这是发布前的硬性检查项。
-2. **GitHub Release**：tag 必须是 `v<version>`，Release 正文写同一份声明（工作流会自动生成一部分，发布前人工补一句重点）。
+1. **CHANGELOG.md**：在顶部加唯一的 `## <version>` 标题，用 `- ` 或 `* ` 列出改动。正文至少 40 个字符，写清改了什么、用户要不要做动作、有没有兼容性影响。代码块里的示例不计入检查。
+2. **GitHub Release**：tag 必须是 `v<version>`。工作流按完整版本号提取同一段声明，附上安装方式和版本链接。重复或缺少对应标题都会阻止发布。
 3. **npm**：`package.json` 的 version 必须与 tag 完全一致；`npm publish` 由 release 工作流执行。
 4. **README**：如果安装方式、默认行为、兼容范围变了，同步更新中文与英文 README 的对应段落。
 
 ## 发布检查清单
 
 ```bash
-# 1. 写 CHANGELOG 并升版本
+# 1. 写 CHANGELOG 并升版本，以下用 v1.0.0 举例
+npm ci
 node test/release-check.mjs v1.0.0   # 声明检查（失败就不要打 tag）
-npm test                              # host + client + pack 三套测试
+npm test                            # 包括发布检查和说明生成的回归测试
 
-# 2. 提交、打 tag、推送
-git add -A && git commit -m "v1.0.0: ..."
+# 2. 只暂存已审核的改动，提交、推送，等同一提交的 CI 全部通过
+git diff --cached --check && git commit -m "v1.0.0: ..."
+git push origin main
+
+# 3. 确认 HEAD 仍是通过 CI 的提交，再打 tag 并推送
 git tag -a v1.0.0 -m "v1.0.0"
-git push origin main && git push origin v1.0.0
+git push origin v1.0.0
 ```
 
-推 tag 会触发 `.github/workflows/release.yml`：版本守卫 → 声明检查 → 三套测试 → 打包 → 发布 npm → 创建 GitHub Release（资产名固定为 `dsh-interim-narration.tgz`）。
+推 tag 会触发 `.github/workflows/release.yml`：核对版本和发布声明，生成说明，运行回归测试，打包并发布到 npm 和 GitHub Release。两处使用同一个安装包，GitHub 资产名固定为 `dsh-interim-narration.tgz`。若重试时 npm 已有同版本，工作流只有在安装包校验值一致时才会继续创建 GitHub Release。
 
 ## 为什么这样要求
 

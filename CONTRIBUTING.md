@@ -5,7 +5,7 @@
 ## 开发环境
 
 - Node.js ≥ 20（仅用于跑测试；插件本身由 DSH 宿主加载）
-- 任意 DSH 0.2.x 或 0.3.x 安装（桌面版或 headless profile 均可）
+- 常规测试不需要 DSH。端到端测试需要能启动 headless 的 DSH，版本范围见 `package.json` 的 `engines.dsh`。
 
 ```bash
 git clone https://github.com/ws1234567891011/dsh-interim-narration.git
@@ -14,6 +14,8 @@ npm ci
 node test/entry-smoke.mjs  # 入口 lib/index.js + Config schema
 node test/smoke.mjs        # 宿主逻辑及事件回归
 node test/client-smoke.mjs # 客户端 bundle：注册与渲染断言
+node test/pack-smoke.mjs   # npm 包内容与兼容性声明
+npm run test:release       # 在临时目录里验证发布检查和说明生成，不会发布
 # 或
 npm test
 ```
@@ -57,5 +59,5 @@ test/         host / client 测试，以及 mock LLM 端到端脚本
 ## Pull Request
 
 - 先开 issue 描述动机（除非是明显的 typo/文档修正）；
-- CI 会在 Node 20/22/24 上跑入口、宿主、客户端、打包四套测试，并在固定版本 DSH 上运行两套端到端测试，全部通过后再请求 review；
+- CI 在 Node 20/22/24 上验证发布声明并运行 `npm test` 覆盖的测试，另用固定版本 DSH 运行两套端到端测试。全部通过后再请求 review；
 - 请在 PR 描述里附上验证方式（本地测试输出、或在 DSH 里观察到的效果）。

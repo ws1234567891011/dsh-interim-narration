@@ -155,7 +155,7 @@ Since 1.0.0 this project follows semantic versioning: within 1.x no existing opt
 
 ```bash
 npm ci                      # DSH supplies schemastery at runtime
-npm test                    # entry + host logic + client bundle + package manifest
+npm test                    # entry, host, client, package and release notes (no publishing)
 npm run test:e2e    # one real headless DSH run against a local mock model (~6s)
 npm run test:e2e:subagent  # parent calls subagent; the child must not narrate
 ```

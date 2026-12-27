@@ -155,7 +155,7 @@ DSH 0.3.0-rc.4 会保留插话前后各组的位置。这类轮次可以按组�
 
 ```bash
 npm ci                      # 安装测试依赖，运行时由 DSH 提供 schemastery
-npm test                    # 入口 + 宿主逻辑 + 客户端 bundle + 打包清单
+npm test                    # 入口、宿主、客户端、打包和发布说明回归，不会发布
 npm run test:e2e    # 真跑一次 headless DSH + 本地 mock 模型，约 6 秒
 npm run test:e2e:subagent  # 主代理调用 subagent，验证子代理不再叙述
 ```

@@ -33,6 +33,9 @@ jobs:
       - name: Release declaration check
         run: node test/release-check.mjs
 
+      - name: Release declaration and notes regression tests
+        run: node test/release-smoke.mjs
+
       - name: Entry-point tests
         run: node test/entry-smoke.mjs
 
