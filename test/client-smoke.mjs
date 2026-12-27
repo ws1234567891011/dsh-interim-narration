@@ -357,6 +357,46 @@ for (const lang of ['zh', 'en']) {
     assert.equal(findNodes(preview, n => n.type === 'pre')[0].children[0], [host.text, host.reminder].filter(Boolean).join('\n\n'))
   }
 }
+// An updated page can still be connected to a plugin loaded before the
+// update. Explain an absent option where it would have appeared, not on npm.
+{
+  const before = calls.length
+  const { longWaitProgress: _wait, ...ordinary } = snapshot.value
+  const { liveProgress: _live, ...neither } = ordinary
+  for (const lang of ['zh', 'en']) {
+    const t = key => messages[lang][key] ?? key
+    const basics = (value, overrides = {}, chatMirror = null) => {
+      const scope = { getSnapshot: () => ({ ...snapshot, value, ...overrides }) }
+      const panel = rendered.type({ ...rendered.props, t, scope, chatMirror })
+      return findNodes(panel, n => n.props?.key === 'panel-basic')[0]
+    }
+    const notes = block => findNodes(block, n => n.props?.key === 'progress-availability')
+    for (const [value, key] of [[ordinary, 'waitNotOffered'], [{ ...ordinary, liveProgress: false }, 'waitNotOffered'],
+      [neither, 'progressNotOffered']]) {
+      const block = basics(value)
+      const found = notes(block)
+      assert.equal(found.length, 1, `${lang}: missing ${key} needs one explanation in Basics`)
+      const text = JSON.stringify(found[0].children)
+      assert.ok(text.includes(t(key)))
+      assert.match(text, lang === 'zh' ? /30 秒.*刷新.*重启 DSH/ : /30.second.*refresh.*restart DSH/i)
+      assert.equal(findNodes(found[0], n => ['button', 'input', 'select'].includes(n.type)).length, 0)
+      for (const field of ['liveProgress', 'longWaitProgress']) {
+        const count = Number(Object.hasOwn(value, field))
+        assert.equal(findNodes(block, n => n.props?.['aria-label'] === t(field)).length, count)
+        assert.equal(findNodes(block, n => n.props?.key === `reset-${field}`).length, count)
+      }
+    }
+    for (const value of [snapshot.value, { ...snapshot.value, enabled: false, liveProgress: false }, {}, null,
+      { ...ordinary, liveProgress: 'yes' }, { ...ordinary, longWaitProgress: null }, { ...neither, longWaitProgress: false }]) {
+      assert.equal(notes(basics(value)).length, 0, 'disabled, incomplete or inconsistent data is not an upgrade signal')
+    }
+    for (const state of [{ status: 'loading' }, { status: 'unavailable' }, { writable: false }, { error: 'offline' }]) {
+      assert.equal(notes(basics(ordinary, state)).length, 0)
+    }
+    assert.equal(notes(basics(ordinary, {}, mirror)).length, 0, 'disagreeing form and mirror')
+  }
+  assert.equal(calls.length, before, 'no writes or service calls to detect missing options')
+}
 assert.equal(findNodes(container, node => node.props?.['aria-pressed'] === true).length, 1)
 assert.ok(findNodes(container, node => ['input', 'select'].includes(node.type)).every(node => node.props['aria-label']))
 assert.ok(
@@ -1002,7 +1042,16 @@ chatScope.mutate = originalChatMutate
     finish(true)
     await clearing
     assert.ok(render().notices.includes('interimNarration.narrationUnconfirmed'))
-    assert.doesNotMatch(render().text, /longWaitProgress/)
+    assert.match(render().text, /waitNotOffered/)
+    settingsMirror = shared
+    assert.match(render().text, /waitNotOffered/)
+    refreshError = 'STALE_DOCUMENT'
+    assert.doesNotMatch(render().text, /waitNotOffered/)
+    refreshError = null
+    mirrorOverride = { revision: current.revision + 1 }
+    assert.doesNotMatch(render().text, /waitNotOffered/)
+    mirrorOverride = null
+    assert.match(render().text, /waitNotOffered/)
     for (const action of ['resetAll', 'resetPage']) {
       const resetting = render().button(action).onClick()
       const keys = writes.at(-1).ops.map(op => op.path[0])
@@ -1012,6 +1061,7 @@ chatScope.mutate = originalChatMutate
     }
     current = live
     refresh()
+    assert.doesNotMatch(render().text, /waitNotOffered|progressNotOffered/)
     render().field('longWaitProgress').onChange({ currentTarget: { checked: false } })
     render().field('style').onChange({ currentTarget: { value: 'concise' } })
     const pendingFrame = render()
@@ -1021,6 +1071,7 @@ chatScope.mutate = originalChatMutate
     await pendingFrame.button('save').onClick()
     assert.equal(writes.length, countBeforeReconnect)
     assert.equal(render().button('save').disabled, true)
+    assert.match(render().text, /progressReviewDraft/)
     render().button('keepSupportedEdits').onClick()
     const compatible = render().button('save').onClick()
     assert.deepEqual(writes.at(-1).ops, [{ op: 'set', path: ['style'], value: 'concise' }])

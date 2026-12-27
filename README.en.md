@@ -116,7 +116,8 @@ The Display tab and `/narration` offer the same two presets. When DSH supports *
 
 1. **The chat folded it.** Compact and Standard collapse finished turns into "done, took 3m · 9 tool calls". Click that row, or use the button above.
 2. **The model didn't write a note.** Check the opening, reminder and escalation switches under Prompt. Using a stable prompt preset turns off escalation; you can turn it back on separately. Instructions cannot force a model to narrate. Tool activity above the input works independently and starts only after DSH records a tool batch.
-3. **There is no strip.** Direct answers and skipped subagents do not show one. Check “Enable interim narration” and “Show tool progress” under Basics and save. Silent batches appear after about half a second, immediately on error. Batches with a note require the separate 30-second option. The short-task setting only affects written notes. If the new switch is missing after an upgrade, refresh the page, then restart DSH if necessary.
+3. **There is no strip.** Direct answers and skipped subagents do not show one. Check “Enable interim narration” and “Show tool progress” under Basics and save. Silent batches appear after about half a second, immediately on error. Batches with a note require the separate 30-second option. The short-task setting only affects written notes.
+4. **A progress switch is missing.** Under Basics, a disabled switch may need its parent turned on first. If the running plugin doesn't offer an option, a note appears in its place. You can still set ordinary tool progress if only the 30-second option is missing. After an update, review any unsaved edits before refreshing. Restart DSH if the switch is still missing.
 
 ## What it actually changes
 
