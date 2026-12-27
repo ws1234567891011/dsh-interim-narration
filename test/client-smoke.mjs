@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { buildPreview as hostBuildPreview, resolveConfig as hostResolveConfig, PLUGIN, readLatestVersion } from '../lib/core.js'
-import { PROGRESS_KEY, progressProjection } from '../lib/progress.js'
+import { PROGRESS_KEY, progressProjection, inspectStep } from '../lib/progress.js'
 
 const clientPath = new URL('../lib/client.js', import.meta.url)
 const source = readFileSync(clientPath, 'utf8')
@@ -1473,6 +1473,43 @@ control.close()
   }
   const withChat = chat => current({ useChat: select => select(chat) })
   assert.equal(withChat(modern()), null, '0.4 visible streaming reply replaces the strip')
+  // The strip must not disappear on “正在” and return on “正在处理”. Each
+  // prefix is a frame; the block split need not follow a word boundary.
+  const streamText = text => ({ kind: 'text', text })
+  const privateBlock = { kind: 'reasoning', get text() { throw new Error('not visible prose') } }
+  const streamingTool = { kind: 'tool-call', get text() { throw new Error('not a text block') } }
+  const formats = [blocks => modern({ blocks }), partial]
+  for (const format of formats) {
+    for (const filler of ['继续。', '正在处理，请稍等一下。', '好的 👍，我继续。', '……',
+      'OK, working on it.', 'Sure! Continuing.', 'Now the next part.', 'Got it. Please wait.']) {
+      let prefix = ''
+      for (const char of filler) {
+        prefix += char
+        const blocks = [privateBlock, streamText(prefix.slice(0, 2)), streamText(prefix.slice(2))]
+        assert.equal(hasLiveReply(format(blocks), row), false, `premature handoff at ${JSON.stringify(prefix)}`)
+      }
+      assert.ok(withChat(format([streamText(filler), streamingTool])), 'filler before a tool keeps the strip')
+    }
+    for (const reply of ['否', '42', '0', 'No.', 'Yes', '差 2 元', '正在处理第 3 批', 'OK, working on item 2.',
+      'Next: verify the build.', '好，已核对金额。', '请稍等一下，剩 2 条。']) {
+      assert.equal(withChat(format([streamText(reply)])), null, `handoff to ${reply}`)
+    }
+    assert.equal(withChat(format([streamText('继续。'), streamingTool, privateBlock, streamText('已返回 3 条。')])), null)
+    assert.ok(withChat(format([streamText('好的。'), streamingTool, privateBlock, streamText('继续。')])))
+    // A call closes the preceding text. The final frame before commit must
+    // agree with the host, including short words which could still grow.
+    for (const text of ['No', '正在', '好', '好，我继续', '明白了。', '现在处理下一部分。', '请稍候。',
+      '可以，继续处理。', 'OK, now the next part.', 'Ｎｅｘｔ！', 'OK, working on item 2.', '已确认。',
+      ' '.repeat(300) + 'OK', '……'.repeat(100), '继续。'.repeat(50), '。'.repeat(200) + '5']) {
+      const expected = inspectStep({ content: [{ type: 'text', text }, { type: 'tool-call' }] }).narrated
+      assert.equal(hasLiveReply(format([streamText(text), streamingTool]), row), expected, `host/stream drift: ${text}`)
+    }
+    const unread = { kind: 'text', get text() { throw new Error('long reply already took over') } }
+    assert.equal(hasLiveReply(format([streamText('已查到结果。'.repeat(50)), unread]), row), true)
+    assert.equal(hasLiveReply(format([streamText('。'.repeat(200)), streamText('42')]), row), true)
+    assert.equal(hasLiveReply(format([streamText('No\n')]), row), true, 'a newline ends the clause')
+    assert.equal(hasLiveReply(format([streamText('正在处理，'), streamText('请稍等一下。')]), row), false)
+  }
   assert.equal(withChat({ ...modern(), timeline: { turns: [] }, ...partial(prose) }), null,
     'hosts without a turn lookup can still use their legacy partial reply')
   for (const chat of [
@@ -1480,9 +1517,14 @@ control.close()
     { ...modern(), timeline: { turns: new Map([[1, { steps: {} }]]) } },
     modern({ turn: 2 }), modern({ step: 1 }), modern({ status: 'settled' }), modern({ status: 'interrupted' }),
     modern({ visibility: 'hidden' }), modern({ blocks: [{ kind: 'text', text: '  ' }] }),
+    { ...modern({ visibility: 'hidden' }), ...partial(prose) },
+    { ...modern({ turn: 2 }), ...partial(prose) },
     modern({ blocks: [{ kind: 'reasoning', get text() { throw new Error('private') } }, { kind: 'tool-call' }] }),
     { legacy: { partial: { turn: 0, step: 3, blocks: prose } } },
     { legacy: { partial: { turn: 1, step: 1, blocks: prose } } },
+    { legacy: { partial: { blocks: prose } } },
+    { legacy: { partial: { turn: 1, blocks: prose } } },
+    { legacy: { partial: { turn: 1, step: '2', blocks: prose } } },
   ]) assert.ok(withChat(chat), 'unrelated, hidden or empty content must not suppress progress')
   const one = emit('tool/result', { message: { toolCallId: 'r2', isError: true } })
   const bar = findNodes(current(), n => n.type === 'progress')
@@ -1570,6 +1612,10 @@ control.close()
   assert.doesNotMatch(JSON.stringify(current()), /DO_NOT_RENDER/)
   msg(5, note)
   assert.equal(current(), null, 'answer clears before turn/end')
+  msg(6, tool('short-final'))
+  assert.ok(current())
+  msg(7, { type: 'text', text: 'OK!' })
+  assert.equal(current(), null, 'even an acknowledgement is final once committed without a tool')
   emit('turn/end')
   assert.equal(current(), null)
 
