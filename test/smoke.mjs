@@ -545,6 +545,141 @@ function narrationProbe(config = {}) {
   }
 }
 
+// A prompt preview or a rejected proposal is not a delivered reminder. Drive
+// the named, committed section just as DSH does before the assistant responds.
+function recoveryProbe(config = {}) {
+  const { ctx, sections, listeners } = fakeCtx()
+  apply(ctx, config)
+  const modelSelection = { provider: 'local', model: 'probe' }
+  const session = { id: 'resume', requestContext: () => ({ ...modelSelection, systemPromptUpdate: 'in-history' }) }
+  const emit = (type, data) => listeners.get('session/event')(session, { type, data: { turn: 1, ...data } })
+  const reminder = (selection = modelSelection) => sections[1].text({ session, modelSelection: selection })
+  const admit = (step, text, overrides = {}) => emit('system/message', { step, message: {
+    role: 'system', source: { kind: 'system-prompt', sections: [
+      { name: REMINDER_SECTION_NAME, state: 'active', contentIndex: 1, ...overrides },
+    ] }, content: [{ type: 'text', get text() { throw new Error('unrelated instruction') } },
+      { type: 'text', text: text.trim() }],
+  } })
+  const step = (index, text = '', count = 1, extra = {}) => emit('assistant/message', {
+    step: index, message: { content: [{ type: 'text', text }, ...Array.from({ length: count }, () => ({ type: 'tool-call' }))] },
+    ...extra,
+  })
+  emit('turn/start', {})
+  for (let i = 1; i <= 4; i++) step(i)
+  return { session, emit, reminder, admit, step, second: reminder() }
+}
+
+test('a committed follow-up, real tool note and renewed silence can earn one last reminder', () => {
+  for (const language of ['zh', 'en']) {
+    const p = recoveryProbe({ language })
+    assert.match(p.second, /进度检查：|Progress check:/)
+    p.admit(5, p.second)
+    p.step(5, '已检查 4 条，接下来查剩余记录。')
+    p.step(6, '', 4)
+    p.step(6, '', 4) // replay
+    p.emit('assistant/attempt', { step: 7 })
+    p.step(7, '', 1, { interrupted: true })
+    p.step(7, '我正在处理。')
+    assert.equal(p.reminder(), p.second)
+    p.step(8)
+    const last = p.reminder()
+    assert.match(last, language === 'zh' ? /进展接续：/ : /Progress update:/)
+    assert.equal(p.reminder(), last, 'repeated assembly does not spend the reminder')
+    assert.equal(p.reminder({ provider: 'other', model: 'probe' }), p.second, 'uncommitted preview cannot latch')
+    p.admit(9, last)
+    p.session.requestContext = () => { throw new Error('must not recheck a committed level') }
+    for (let i = 9; i <= 100; i++) {
+      p.step(i, i % 10 === 0 ? '已查完一组。' : '')
+      assert.equal(p.reminder(), last)
+    }
+    p.emit('turn/start', { turn: 2 })
+    assert.equal(p.reminder(), buildReminderText(resolveConfig({ language })))
+  }
+})
+
+test('no extra update for an uninterrupted streak, uncommitted prompts, filler, or a standalone answer', () => {
+  for (const kind of ['silent', 'preview', 'retired', 'unrelated', 'wrong-block', 'ack', 'standalone', 'interrupted']) {
+    const p = recoveryProbe()
+    if (kind !== 'preview') p.admit(5, p.second, kind === 'retired' ? { state: 'retired' } :
+      kind === 'unrelated' ? { name: 'not-this-plugin' } : kind === 'wrong-block' ? { contentIndex: 5 } : {})
+    p.step(5, kind === 'silent' ? '' : kind === 'ack' ? "I'm working on it." : '已有 2 条结果。',
+      kind === 'standalone' ? 0 : 1, { interrupted: kind === 'interrupted' })
+    for (let i = 6; i <= 20; i++) {
+      p.step(i)
+      assert.equal(p.reminder(), p.second, kind)
+    }
+  }
+})
+
+test('after recovery only quiet batches beyond the short-task limit count, including parallel calls', () => {
+  for (const calls of [1, 6]) {
+    const p = recoveryProbe({ minToolCalls: 10 })
+    p.admit(5, p.second)
+    p.step(5, '前四批已返回。')
+    p.step(6, '', calls)
+    // One call per batch exceeds 10 at step 11, six together at step 6.
+    const due = calls === 1 ? 13 : 8
+    for (let i = 7; i <= due; i++) {
+      assert.equal(p.reminder(), p.second, `too early before batch ${i}`)
+      p.step(i)
+    }
+    assert.match(p.reminder(), /进展接续：/)
+  }
+})
+
+test('paused batches cannot splice a renewal streak or unset an admitted final reminder', () => {
+  for (const flag of ['enabled', 'reminder', 'enforce']) {
+    const config = { [flag]: true }
+    const p = recoveryProbe(config)
+    p.admit(5, p.second)
+    p.step(5, '前四批已返回。')
+    p.step(6)
+    p.step(7)
+    config[flag] = false
+    p.step(8, '已核对第八批。')
+    config[flag] = true
+    for (let i = 9; i <= 12; i++) {
+      p.step(i)
+      assert.equal(p.reminder(), p.second, flag)
+    }
+    p.step(13, '找到两处变更。')
+    for (let i = 14; i <= 16; i++) p.step(i)
+    const last = p.reminder()
+    assert.match(last, /进展接续：/)
+    p.admit(17, last)
+    config[flag] = false
+    p.step(17)
+    config[flag] = true
+    assert.equal(p.reminder(), last)
+  }
+})
+
+test('renewal requires matching incremental route evidence and never delays a reply', () => {
+  const p = recoveryProbe()
+  p.admit(5, p.second)
+  p.step(5, '已对照 3 份数据。')
+  p.step(6)
+  p.step(7)
+  p.emit('assistant/message', { step: 8, message: { content: [{ type: 'tool-call' }, { type: 'text', text: '第 4 份有差异。' }] } })
+  p.step(9)
+  p.step(10)
+  assert.equal(p.reminder(), p.second, 'a late visible update restarts the count')
+  p.step(11)
+  const route = p.session.requestContext
+  for (const selected of [null, {}, { provider: 'other', model: 'probe' }, { provider: 'local', model: 'changed' }]) {
+    assert.equal(p.reminder(selected), p.second)
+  }
+  for (const missing of [undefined, () => undefined, () => ({}), () => { throw new Error('offline') },
+    () => ({ provider: 'local', model: 'probe' }), () => ({ ...route(), systemPromptUpdate: 'unknown' })]) {
+    p.session.requestContext = missing
+    assert.equal(p.reminder(), p.second)
+  }
+  p.session.requestContext = route
+  assert.match(p.reminder(), /进展接续：/)
+  p.step(12)
+  assert.equal(p.reminder(), p.second, 'do not revive a skipped update on a subsequent route')
+})
+
 test('only substantive text before the first tool is an opening; answers are not tool progress', () => {
   const tool = { type: 'tool-call', name: 'read' }
   const text = text => ({ type: 'text', text })
@@ -1554,6 +1689,10 @@ test('the prompt’s standalone filler examples do not hide progress or defeat t
     ['现在处理下一部分。', false], ['Okay, continuing.', false], ['Ｎｏｗ the next part!', false],
     ['我继续。\n正在处理。', false], ['正在处理，请稍候。', false], ['继续。正在处理。', false],
     ['正在处理，请稍等一下。', false], ['请稍等一下，剩 2 条。', true],
+    ['我正在处理。', false], ['我正在处理，请稍候。', false], ['我正在处理第 3 批。', true],
+    ['I am working on it.', false], ["I'm working on it. Please wait.", false], ['I’m working on it.', false],
+    ['I’m working on item 2.', true], ['I am working on it. Two records are missing.', true],
+    ['I.', true], ['I’m checking the totals.', true], ['我正在处理，已有 2 笔退款。', true],
     ['OK! Working on it. Please wait.', false], ['Sure, continuing… Next.', false],
     ['正在处理，请稍候。差 2 元。', true], ['我继续。\n正在处理第 3 批。', true],
     ['OK! Working on it. Invoice 3 is missing.', true], ['请稍候，已收 1 份。', true],

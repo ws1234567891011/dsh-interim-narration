@@ -4,6 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
+| 1.8.x | ✅ |
 | 1.7.x | ✅ |
 | 1.6.x | ✅ |
 | 1.5.x | ✅ |
@@ -36,8 +37,10 @@ form. You can expect an initial reply within a few days.
 - The page keeps timing markers for up to 64 sessions in memory, keyed by session ID. They contain
   batch identifiers and timing information, not messages or tool details. They are not saved to disk
   or sent to a clock service.
-- The enforcement state machine subscribes to `session/event` **read-only**; it keeps an in-memory
-  per-session counter (bounded to 200 sessions, LRU) and never writes to the session.
+- The enforcement state machine subscribes to `session/event` **read-only**. It checks its own named
+  reminder in committed prompt updates. Before an optional third reminder it compares the current
+  provider and model with the previous request and checks its update mode. It keeps counters and flags
+  in memory (bounded to 200 sessions, LRU), not prompt history or route identifiers. It never writes to the session.
 - Debug logging writes a local file (default `~/.dsh/dsh-interim-narration.log`) containing the
   plugin's own prompt text and counters — not the user's messages, not credentials.
 - The settings page writes only through the host `configForms` / `settings` services, into the

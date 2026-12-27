@@ -27,7 +27,10 @@ npm test
 
 `npm run test:e2e`、`npm run test:e2e:subagent` 和 `npm run test:e2e:prefix` 通过真实 DSH 启动器访问本机模拟端点。可用 `DSH_CLI` 指定启动器；设置 `DSH_E2E_REQUIRED=1` 可避免因找不到 DSH 而跳过。三项均使用临时配置和模拟密钥，不需要真实模型额度。
 
-前缀测试对 `openai-completions` 和 `openai-responses` 各跑两组。固定中文，分别开启和关闭加压，每组让主代理分五批调用 `list_agents`。比较指令、工具定义和每条已发消息的摘要，检查六次请求中的加压说明累计次数为 `0 → 1 → 1 → 1 → 2 → 2` 或始终为零。日志不输出请求原文。这里验证的是请求序列，不是提供方的缓存命中率。
+前缀测试覆盖 `openai-completions`、`openai-responses` 和 `anthropic-messages`。每种接口分别开关加压，跑持续静默、恢复汇报后再次静默两种场景，共 12 组。每组用中文提示词，分 13 批调用 `list_agents`，再给最终答案。
+
+- 关闭加压：14 次请求都没有新提醒。开启加压：两种场景都在第 1、4 批后追加提醒。只有 Messages 模拟接口声明 `supportsMidConvoSystemMessages: true`，且只在恢复场景的第 8 批后多一次。第 7 批的「我正在处理」不能算有效进展，第 9 批恢复后不再追加。
+- 比较指令、工具定义和每条已发送消息的摘要。Messages 仅允许上次尾消息最后一个块移除 `ephemeral` 缓存标记；不能忽略工具结果里的同名字段。原生追加的提醒必须来自 `system` 角色，不从工具参数或结果提取正文。日志不输出请求原文。测试验证的是请求序列，不是服务端命中率。
 
 设置页预览假设每批一次调用。用 `buildReminderText` 或 `buildPreview` 模拟连续静默的并行批次时，除 `silentSteps` 和累计 `toolCalls` 外，还可传 `callsBeforeLastThree`，表示最后三批之前的累计调用数；省略时按最后三批各一次计算。运行时直接按事件计数，无需推算。
 

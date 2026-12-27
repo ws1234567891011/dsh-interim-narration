@@ -320,11 +320,12 @@ for (const lang of ['zh', 'en']) {
   }
   const active = controls({ announcePlan: false, minToolCalls: 10, escalateAfter: 4 })
   assert.match(active('enforce')['aria-description'], lang === 'zh' ? /缓存/ : /cache/i)
+  assert.match(active('enforce')['aria-description'], lang === 'zh' ? /恢复汇报.*支持的接口/ : /progress resumes.*supported routes/i)
   assert.doesNotMatch(controls({ reminder: false })('enforce')['aria-description'], /缓存|cache/i)
   assert.equal(active('escalateAfter').disabled, false)
   assert.equal(active('previewSteps').disabled, false)
   assert.match(active('previewSteps')['aria-description'], /10.*11.*14/u)
-  assert.ok(messages[lang].previewFollow)
+  assert.match(messages[lang].previewFollow, lang === 'zh' ? /一直没有.*不会触发第三次/ : /unbroken silence.*third/i)
   for (const key of ['fixedTitle', 'fixedHint', 'fixedEnglish', 'fixedChinese', 'languageHint',
     'previewOff', 'previewNoReminder', 'previewStatic', 'previewAuto']) assert.ok(messages[lang][key], `${lang}: ${key}`)
   for (const [overrides, expected, auto] of [
@@ -1481,6 +1482,7 @@ control.close()
   const formats = [blocks => modern({ blocks }), partial]
   for (const format of formats) {
     for (const filler of ['继续。', '正在处理，请稍等一下。', '好的 👍，我继续。', '……',
+      '我正在处理，请稍候。', 'I am working on it.', "I'm working on it. Please wait.", 'I’m working on it.',
       'OK, working on it.', 'Sure! Continuing.', 'Now the next part.', 'Got it. Please wait.']) {
       let prefix = ''
       for (const char of filler) {
@@ -1491,6 +1493,7 @@ control.close()
       assert.ok(withChat(format([streamText(filler), streamingTool])), 'filler before a tool keeps the strip')
     }
     for (const reply of ['否', '42', '0', 'No.', 'Yes', '差 2 元', '正在处理第 3 批', 'OK, working on item 2.',
+      '我正在处理第 3 批。', 'I’m working on item 2.', 'I am working on item 2.', 'I.', 'I’m checking the totals.',
       'Next: verify the build.', '好，已核对金额。', '请稍等一下，剩 2 条。']) {
       assert.equal(withChat(format([streamText(reply)])), null, `handoff to ${reply}`)
     }

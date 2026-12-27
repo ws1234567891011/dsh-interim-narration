@@ -1,5 +1,5 @@
 // Measure where DSH serializes a changed reminder, not provider cache hits.
-// Both APIs run the same silent, read-only tool batches. No model credentials,
+// Replay silence with and without a recovery. No model credentials,
 // external endpoints, request logs or persistent DSH profiles are involved.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -11,106 +11,188 @@ import { fileURLToPath } from 'node:url'
 import { findCli, isolatedEnv, removeDir, runCli } from './e2e-cli.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const batches = 5
-const task = `Run ${batches} separate read-only tool batches for the narration prefix check.`
+const scenarios = [
+  // Both sequences run past batch 8. Elapsed batches alone must not rearm.
+  { name: 'silent', batches: 13, notes: new Map(), changes: [1, 4] },
+  {
+    name: 'rearm', batches: 13, changes: [1, 4, 8],
+    notes: new Map([
+      [5, '前四批都已返回代理列表，接下来核对各批的代理数量。'],
+      [7, '我正在处理。'], // Filler must not interrupt the three silent batches.
+      [9, '已核对八批代理数量，接下来检查最后五批的状态。'], // No fourth update after another recovery.
+    ]),
+  },
+]
+const markers = ['最近一轮出现过', '进度检查：', '进展接续：']
+const updatePattern = new RegExp(markers.join('|'), 'gu')
+const reminderTitle = '## 过程叙述提醒'
 const answer = 'PREFIX-OK'
 const tool = 'list_agents'
 const callId = step => `call_prefix_${step}`
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
+// Messages moves its ephemeral cache breakpoint when appending a new turn
+// fragment. The *only* allowed difference is removal of that marker from
+// the old tail's last content block. Keep every other byte under comparison,
+// including any cache_control keys nested in tool data.
+function tailWithoutBreakpoint(message) {
+  const content = message?.content
+  const last = Array.isArray(content) && content.at(-1)
+  if (last?.cache_control?.type !== 'ephemeral') return undefined
+  const { cache_control, ...block } = last
+  return digest({ ...message, content: [...content.slice(0, -1), block] })
+}
+
 // Only retain digests, counts and positions from the mock boundary. The title
 // generator can see the task but must never advance the scripted tool sequence.
-function inspectRequest(body, responses) {
+function inspectRequest(body, api, task, notes) {
+  const responses = api === 'openai-responses'
+  const messagesApi = api === 'anthropic-messages'
   const messages = responses ? body.input : body.messages
-  if (!Array.isArray(messages) || !body.tools?.some(t => (responses ? t.name : t.function?.name) === tool)) return null
-  const text = m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')
+  if (!Array.isArray(messages) || !body.tools?.some(t => (responses || messagesApi ? t.name : t.function?.name) === tool)) return null
+  // Only text blocks carry instructions or visible notes. In particular,
+  // never count text nested in a Messages tool_result or a tool's arguments.
+  const text = m => typeof m.content === 'string' ? m.content : (Array.isArray(m.content) ? m.content : [])
+    .filter(part => ['text', 'input_text', 'output_text'].includes(part?.type) && typeof part.text === 'string')
+    .map(part => part.text).join('\n')
+  const initial = messagesApi ? text({ content: body.system }) : body.instructions ?? ''
   const user = messages.findIndex(m => m.role === 'user' && text(m).includes(task))
   if (user < 0) return null
-  const header = [body.instructions ?? '', ...messages.slice(0, user).filter(m =>
+  const header = [initial, ...messages.slice(0, user).filter(m =>
     m.role === 'system' || m.role === 'developer').map(text)].join('\n')
   const updates = []
+  let reminders = 0
   // Count occurrences, not just messages: two copies can be in the same
   // reminder, or one can escape the reminder's heading entirely.
-  function inspectInstruction(value, position) {
-    for (const match of value.matchAll(/最近一轮出现过|进度检查：/gu)) {
-      updates.push({ position, level: match[0] === '进度检查：' ? 2 : 1,
-        titled: value.lastIndexOf('## 过程叙述提醒', match.index) >= 0 })
+  function inspectInstruction(value, position, role) {
+    reminders += value.split(reminderTitle).length - 1
+    for (const match of value.matchAll(updatePattern)) {
+      updates.push({ position, role, level: markers.indexOf(match[0]) + 1,
+        titled: value.lastIndexOf(reminderTitle, match.index) >= 0 })
     }
   }
-  inspectInstruction(body.instructions ?? '', -1)
+  inspectInstruction(initial, -1, 'system')
   const returned = []
+  const delivered = []
   for (const [i, m] of messages.entries()) {
     const instruction = m.role === 'system' || m.role === 'developer' ||
       (m.role === 'user' && text(m).includes('<system-reminder>'))
-    if (instruction) inspectInstruction(text(m), i)
+    if (instruction) inspectInstruction(text(m), i, m.role)
+    // Only count assistant text in its own batch, before its tool result.
+    const step = returned.length + 1
+    const note = notes.get(step)
+    if (m.role === 'assistant' && note && text(m).includes(note)) delivered.push(step)
+    if (messagesApi && m.role === 'user' && Array.isArray(m.content)) {
+      for (const part of m.content) {
+        if (part.type === 'tool_result' && part.tool_use_id?.startsWith('call_prefix_')) returned.push(part.tool_use_id)
+      }
+    }
     if (responses ? m.type === 'function_call_output' : m.role === 'tool') {
       const id = responses ? m.call_id : m.tool_call_id
       if (id?.startsWith('call_prefix_')) returned.push(id)
     }
   }
   return {
-    updates, returned, parts: messages.map(digest),
-    prefix: digest([body.instructions, body.tools]),
-    sections: header.includes('## 过程叙述（') && header.includes('## 过程叙述提醒'),
+    updates, reminders, returned, delivered, parts: messages.map(digest),
+    unmarkedTail: messagesApi ? tailWithoutBreakpoint(messages.at(-1)) : undefined,
+    mockModel: body.model === 'mock-model',
+    prefix: digest([body.instructions, body.system, body.tools]),
+    sections: header.includes('## 过程叙述（') && header.includes(reminderTitle),
   }
 }
 
-function completionsStream(res, step, invoke) {
+function completionsStream(res, step, invoke, content) {
   const base = { id: `chatcmpl-${step}`, object: 'chat.completion.chunk', model: 'mock-model', created: 1 }
   const send = (delta, finish_reason) => res.write(`data: ${JSON.stringify({ ...base,
     choices: [{ index: 0, delta, finish_reason }],
   })}\n\n`)
   const tool_calls = [{ index: 0, type: 'function', id: callId(step), function: { name: tool, arguments: '{}' } }]
-  send({ role: 'assistant', ...(invoke ? { tool_calls } : { content: answer }) }, null)
+  if (content) send({ role: 'assistant', content }, null)
+  if (invoke) send(content ? { tool_calls } : { role: 'assistant', tool_calls }, null)
   send({}, invoke ? 'tool_calls' : 'stop')
   res.end('data: [DONE]\n\n')
 }
 
-function responsesStream(res, step, invoke) {
+function responsesStream(res, step, invoke, content) {
   let seq = 0
   const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq++, ...data })}\n\n`)
   const response = { id: `resp_${step}`, object: 'response', model: 'mock-model', created_at: 1 }
   send('response.created', { response: { ...response, status: 'in_progress', output: [] } })
-  const item = invoke
-    ? { type: 'function_call', id: `fc_${step}`, call_id: callId(step), name: tool, arguments: '' }
-    : { type: 'message', id: `msg_${step}`, role: 'assistant', content: [] }
-  const where = { output_index: 0, item_id: item.id }
-  send('response.output_item.added', { output_index: 0, item: { ...item, status: 'in_progress' } })
-  if (invoke) {
-    send('response.function_call_arguments.delta', { ...where, delta: '{}' })
-    send('response.function_call_arguments.done', { ...where, arguments: '{}' })
-    item.arguments = '{}'
-  } else {
-    const part = { type: 'output_text', text: '', annotations: [] }
-    send('response.content_part.added', { ...where, content_index: 0, part })
-    send('response.output_text.delta', { ...where, content_index: 0, delta: answer })
-    send('response.output_text.done', { ...where, content_index: 0, text: answer })
-    part.text = answer
-    send('response.content_part.done', { ...where, content_index: 0, part })
-    item.content.push(part)
+  const output = []
+  if (content) output.push({ type: 'message', id: `msg_${step}`, role: 'assistant', content: [] })
+  if (invoke) output.push({ type: 'function_call', id: `fc_${step}`, call_id: callId(step), name: tool, arguments: '' })
+  for (const [output_index, item] of output.entries()) {
+    const where = { output_index, item_id: item.id }
+    send('response.output_item.added', { output_index, item: { ...item, status: 'in_progress' } })
+    if (item.type === 'function_call') {
+      send('response.function_call_arguments.delta', { ...where, delta: '{}' })
+      send('response.function_call_arguments.done', { ...where, arguments: '{}' })
+      item.arguments = '{}'
+    } else {
+      const part = { type: 'output_text', text: '', annotations: [] }
+      send('response.content_part.added', { ...where, content_index: 0, part })
+      send('response.output_text.delta', { ...where, content_index: 0, delta: content })
+      send('response.output_text.done', { ...where, content_index: 0, text: content })
+      part.text = content
+      send('response.content_part.done', { ...where, content_index: 0, part })
+      item.content.push(part)
+    }
+    item.status = 'completed'
+    send('response.output_item.done', { output_index, item })
   }
-  item.status = 'completed'
-  send('response.output_item.done', { output_index: 0, item })
-  send('response.completed', { response: { ...response, status: 'completed', output: [item] } })
+  send('response.completed', { response: { ...response, status: 'completed', output } })
   res.end()
 }
 
-async function run(cli, api, enforce) {
-  const responses = api === 'openai-responses'
+function messagesStream(res, step, invoke, content) {
+  const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)
+  send('message_start', { message: {
+    id: `msg_${step}`, type: 'message', role: 'assistant', model: 'mock-model', content: [],
+    stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 },
+  } })
+  let index = 0
+  if (content) {
+    send('content_block_start', { index, content_block: { type: 'text', text: '' } })
+    send('content_block_delta', { index, delta: { type: 'text_delta', text: content } })
+    send('content_block_stop', { index })
+    index++
+  }
+  if (invoke) {
+    send('content_block_start', { index, content_block: { type: 'tool_use', id: callId(step), name: tool, input: {} } })
+    send('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: '{}' } })
+    send('content_block_stop', { index })
+  }
+  send('message_delta', { delta: { stop_reason: invoke ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } })
+  send('message_stop', {})
+  res.end()
+}
+
+const routes = [
+  { api: 'openai-completions', endpoint: '/v1/chat/completions', stream: completionsStream },
+  { api: 'openai-responses', endpoint: '/v1/responses', stream: responsesStream },
+  { api: 'anthropic-messages', endpoint: '/v1/messages', stream: messagesStream, incremental: true },
+]
+
+async function run(cli, { api, endpoint, stream, incremental }, enforce, scenario) {
+  const { name, batches, notes } = scenario
+  // Only Messages opts in to native mid-conversation system updates. The
+  // other fixtures must keep both original reminders, but never get a third.
+  const changes = incremental ? scenario.changes : [1, 4]
+  const task = `Run ${batches} separate read-only tool batches for the narration prefix check.`
   const facts = []
   const server = http.createServer(async (req, res) => {
-    if (req.method !== 'POST' || req.url !== (responses ? '/v1/responses' : '/v1/chat/completions')) {
+    if (req.method !== 'POST' || req.url.split('?')[0] !== endpoint) {
       res.writeHead(404).end()
       return
     }
     try {
       const chunks = []
       for await (const chunk of req) chunks.push(chunk)
-      const entry = inspectRequest(JSON.parse(Buffer.concat(chunks).toString('utf8')), responses)
+      const entry = inspectRequest(JSON.parse(Buffer.concat(chunks).toString('utf8')), api, task, notes)
       if (entry) facts.push(entry)
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
-      const stream = responses ? responsesStream : completionsStream
-      stream(res, facts.length, entry !== null && facts.length <= batches)
+      const invoke = entry !== null && facts.length <= batches
+      stream(res, facts.length, invoke, invoke ? notes.get(facts.length) : answer)
     } catch {
       if (!res.headersSent) res.writeHead(400)
       res.end()
@@ -118,7 +200,7 @@ async function run(cli, api, enforce) {
   })
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-narration-prefix-'))
   const profile = 'narration-prefix'
-  const label = `${api} enforce=${enforce}`
+  const label = `${api} ${name} enforce=${enforce}`
   try {
     await new Promise((resolve, reject) => {
       server.once('error', reject)
@@ -130,7 +212,9 @@ async function run(cli, api, enforce) {
     fs.cpSync(path.join(root, 'lib'), path.join(dest, 'lib'), { recursive: true })
     for (const file of ['package.json', 'cordis.patch.yml']) fs.copyFileSync(path.join(root, file), path.join(dest, file))
     const overlay = path.join(tmp, 'prefix.yml')
-    const mock = { api, apiKeyEnv: 'MOCK_API_KEY', baseURL: `http://127.0.0.1:${server.address().port}/v1`, models: [{ id: 'mock-model' }] }
+    const baseURL = `http://127.0.0.1:${server.address().port}${api === 'anthropic-messages' ? '' : '/v1'}`
+    const mock = { api, apiKeyEnv: 'MOCK_API_KEY', baseURL, models: [{ id: 'mock-model' }] }
+    if (incremental) mock.compat = { supportsMidConvoSystemMessages: true }
     fs.writeFileSync(overlay, JSON.stringify([
       { id: 'llm-pi-ai', config: { providers: { mock } } },
       { id: 'agent-default-model', config: { provider: 'mock', model: 'mock-model' } },
@@ -141,20 +225,29 @@ async function run(cli, api, enforce) {
     assert.ok(result.sawAnswer, `${label}: missing final answer`)
     assert.equal(facts.length, batches + 1, `${label}: expected one request per batch, then an answer`)
     for (const [index, current] of facts.entries()) {
+      assert.ok(current.mockModel, `${label}: unexpected model at request ${index + 1}`)
       assert.ok(current.sections, `${label}: missing initial plugin sections`)
       assert.deepEqual(current.returned, Array.from({ length: index }, (_, i) => callId(i + 1)), `${label}: missing tool round trip`)
+      assert.deepEqual(current.delivered, [...notes.keys()].filter(step => step <= index),
+        `${label}: missing or misplaced assistant text at request ${index + 1}`)
       const previous = facts[index - 1]
       if (previous) {
-        const changed = previous.parts.findIndex((hash, i) => current.parts[i] !== hash)
-        console.log(`prefix: ${label} step=${index + 1} unchanged=${changed < 0 ? previous.parts.length : changed}/${previous.parts.length} updates=${current.updates.length}`)
+        const last = previous.parts.length - 1
+        const moved = previous.unmarkedTail !== undefined && previous.unmarkedTail === current.parts[last]
+        const changed = previous.parts.findIndex((hash, i) => current.parts[i] !== hash && !(moved && i === last))
+        console.log(`prefix: ${label} step=${index + 1} preserved=${changed < 0 ? previous.parts.length : changed}/${previous.parts.length} movedBreakpoint=${moved} updates=${current.updates.length}`)
         assert.ok(previous.prefix === current.prefix, `${label}: instructions or tool definitions changed`)
         assert.equal(changed, -1, `${label}: previously sent message changed`)
       }
-      const expected = !enforce || index === 0 ? [] : index < 4 ? [1] : [1, 2]
+      // Request index equals the number of completed tool batches.
+      const expected = enforce ? changes.filter(step => step <= index).map((_, i) => i + 1) : []
       assert.deepEqual(current.updates.map(u => u.level), expected, `${label}: unexpected reminder at request ${index + 1}`)
+      // A reset to the initial wording adds a section but no escalation marker.
+      assert.equal(current.reminders, facts[0].reminders + expected.length, `${label}: unexpected reminder section at request ${index + 1}`)
       for (const update of current.updates) {
         assert.ok(update.titled, `${label}: extra line outside the reminder`)
-        const prior = facts[update.level === 1 ? 0 : 3]
+        if (incremental) assert.equal(update.role, 'system', `${label}: expected a native system reminder`)
+        const prior = facts[changes[update.level - 1] - 1]
         assert.ok(update.position >= prior.parts.length, `${label}: escalation rewrote the prefix`)
       }
     }
@@ -169,8 +262,10 @@ if (!cli) {
   if (process.env.DSH_E2E_REQUIRED === '1') throw new Error('Required DSH launcher not found')
   console.log('e2e-prefix: SKIPPED - no DSH launcher found (set DSH_CLI to run)')
 } else {
-  for (const api of ['openai-completions', 'openai-responses']) {
-    for (const enforce of [false, true]) await run(cli, api, enforce)
+  for (const scenario of scenarios) {
+    for (const route of routes) {
+      for (const enforce of [false, true]) await run(cli, route, enforce, scenario)
+    }
   }
   console.log('e2e-prefix: PASS')
 }

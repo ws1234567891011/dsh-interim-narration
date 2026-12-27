@@ -23,9 +23,10 @@ export function observeRun() {
         else if (!calls && block.type === 'text') before += block.text
       }
       const value = normalise(before)
-      const filler = /^(?:好的?|收到|明白了?|可以|ok(?:ay)?|sure|gotit|understood)?(?:我?继续(?:处理)?|正在处理|处理中|现在处理下一部分|请稍候|请稍等(?:一下)?|next|continuing|nowthenextpart|workingonit|pleasewait)?$/u
+      const filler = /^(?:好的?|收到|明白了?|可以|ok(?:ay)?|sure|gotit|understood)?(?:我?继续(?:处理)?|我?正在处理|处理中|现在处理下一部分|请稍候|请稍等(?:一下)?|next|continuing|nowthenextpart|(?:iam|im)?workingonit|pleasewait)?$/u
       const note = /[\p{L}\p{N}]/u.test(value) && (before.trim().length > 128 ||
-        before.normalize('NFKC').toLowerCase().split(/[\p{P}\r\n]+/u).some(part => !filler.test(part.replace(/[^\p{L}\p{N}]/gu, ''))))
+        before.normalize('NFKC').toLowerCase().replace(/\bi['’]m\b/gu, 'im').split(/[\p{P}\r\n]+/u)
+          .some(part => !filler.test(part.replace(/[^\p{L}\p{N}]/gu, ''))))
       if (!calls) {
         if (note) streak = 0
         return

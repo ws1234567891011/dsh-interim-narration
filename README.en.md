@@ -28,7 +28,7 @@ Two of three searches returned, one with an error. The fraction refers to the cu
 
 Consecutive quiet batches show the previous batch's categories and counts alongside the current activity. Only the most recent fully returned batch is included, without paths or tool content. When all calls return without cancellations, the strip says “Waiting for the assistant”. A model retry keeps returned progress visible.
 
-As the assistant streams “Working on it”, the strip stays visible rather than disappearing at the first letter. A concrete update such as “Working on item 2” takes its place. Even if the final answer is just “OK”, the strip clears when the answer is committed. It never edits the assistant's words or inserts a chat message.
+As the assistant streams “Working on it” or “I’m working on it”, the strip stays visible rather than disappearing at the first letter. A concrete update such as “I’m working on item 2” takes its place. Even if the final answer is just “OK”, the strip clears when the answer is committed. It never edits the assistant's words or inserts a chat message.
 
 The strip is centered above the input. Consecutive batches without a note share one half-second delay. On wide screens, the elapsed label appears after 10 seconds. It measures the current batch only, including the wait for the assistant to respond.
 
@@ -80,13 +80,15 @@ The fields you'll actually touch:
 | `language` | auto | Use the first identifiable user language each turn for built-in instructions, or pin Chinese or English. This does not set the reply language |
 | `announcePlan` | on | State the goal and first step before using tools, even for short tasks |
 | `reminder` | on | Keep a short reminder at the end of the prompt. Turning it off also disables escalation |
-| `enforce` | on | Remind after a missed opening or silence beyond the short-task limit, then once more after three consecutive quiet batches |
+| `enforce` | on | Remind after a missed opening or silence beyond the short-task limit. At most twice for continuous silence; supported routes can remind once more if notes resume and stop again |
 | `escalateAfter` | 1 | How many silent steps before it gets sharper; 1 is the most eager |
 | `subagents` | inherit | Whether helper (subagent) sessions narrate too; "skip" keeps it on the main agent |
 
 By default, the assistant can say “I’ll compare the amounts in the two spreadsheets”, read both, then give the differences. It need not narrate each read. With the opening off, the same short task needs no progress notes.
 
 The plugin counts top-level calls recorded by DSH. Three calls in one step count as three calls but one batch. A single wrapper counts once, regardless of its internals. An opening must precede the first call. “Working on it. Please wait.” doesn't count, but “Invoice 3 is missing” does. Even a late note after a call breaks the countdown to the second reminder without counting as an opening. The plugin can recognise some common fillers, not judge the quality of a note.
+
+**When is there a third reminder?** Suppose the first four batches are quiet, the assistant reports “Checked eight rows” in batch 5, then uses tools without a note for three more batches. If DSH already committed the second reminder, all three batches exceed the short-task limit and the route supports system instructions in history, request 9 asks for an update. There is no fourth reminder. Continuous silence, as simulated in the preview, still gets at most two.
 
 Type `/narration` in the composer to pause or enable narration, change the level of detail, pin a prompt language or apply a display preset. If another window has already paused narration, selecting “Pause” won't turn it back on.
 
@@ -132,10 +134,10 @@ The preset only pins the built-in prompt language and disables escalation (`enfo
 The plugin reuses rendered prompts in memory for the current configuration. It does not control server caches.
 
 - With unchanged settings and language, the main contract stays stable. Cache hits depend on the provider.
-- With settings unchanged, silence can change the reminder at most twice per turn. Each new turn starts fresh, even after cancellation.
+- With settings unchanged, the reminder can change at most three times per turn. A third update requires `in-history` on the previous request and the same provider and model selected for this one. Missing information limits updates to two. Each new turn starts fresh, even after cancellation.
 - `language: auto` locks onto the first user message with a detectable language per turn. When assembly precedes message admission, the first request can use the previous language (Chinese if none).
 - A short follow-up like `ok` inherits the previous language. Runtime snapshots, child completion notices and agent messages relayed to the main session cannot select the language.
-- In a local DSH 0.4.0-rc.1 test with Chinese pinned and five silent tool batches, both Chat Completions and Responses kept previously sent messages intact. With escalation on, updates followed batches 1 and 4; with it off, none was added. This checks outgoing requests, not provider cache hits or costs. Other plugins, adapters and gateways may still change the prefix.
+- In a local DSH 0.4.0-rc.1 test, 13 quiet batches triggered updates only after batches 1 and 4 on all three mock routes. In the recovery example above, only the Messages route configured for native in-history updates added one after batch 8. Chat Completions and Responses stayed at two. Disabling escalation gave zero on all three. Earlier message content stayed intact, though the temporary cache marker moved on Messages. These checks measure outgoing requests, not provider cache hits or costs.
 
 ## Why can't I collapse a whole turn after an interjection?
 
@@ -180,7 +182,7 @@ npm ci                      # DSH supplies schemastery at runtime
 npm test                    # entry, host, client, package and release notes (no publishing)
 npm run test:e2e    # one real headless DSH run against a local mock model (~6s)
 npm run test:e2e:subagent  # parent calls subagent; the child must not narrate
-npm run test:e2e:prefix    # compare outgoing history on both APIs with escalation on and off
+npm run test:e2e:prefix    # compare continuous silence and recovery on three APIs
 ```
 
 Local end-to-end tests skip if no DSH launcher is available. CI tests DSH 0.3.0-rc.4 and 0.4.0-rc.1 separately with `DSH_E2E_REQUIRED=1`, so a missing launcher fails the job. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
