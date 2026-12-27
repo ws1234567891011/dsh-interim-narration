@@ -78,7 +78,7 @@ The fields you'll actually touch:
 | Field | Default | What it does |
 | --- | --- | --- |
 | `enabled` | on | Turn off both the narration instructions and the live strip |
-| `liveProgress` | on | Basics → Show tool progress. Turning it off keeps written notes and preserves the preference below |
+| `liveProgress` | on | Basics → Show tool progress. When off, the strip stops checking streamed replies. Written notes and the preference below are unaffected |
 | `longWaitProgress` | off | Also show progress if a batch with a note has no new reply after 30 seconds. Requires `liveProgress` |
 | `style` | standard | Progress note limit: concise 2 / standard 3 / verbose 5 sentences |
 | `contract` | full | Compact keeps the same cadence with fewer explanations and examples |

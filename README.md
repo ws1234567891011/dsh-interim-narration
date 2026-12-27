@@ -78,7 +78,7 @@ dsh plugin --profile desktop add link:C:/path/to/dsh-interim-narration
 | 字段 | 默认 | 作用 |
 | --- | --- | --- |
 | `enabled` | 开 | 关掉后停止提示模型汇报，也不显示工具进度 |
-| `liveProgress` | 开 | 「基本 → 显示工具进度」。可单独关闭，不影响文字叙述，保留下一项的选择 |
+| `liveProgress` | 开 | 「基本 → 显示工具进度」。关闭后进度行不再检查正在输出的正文，不影响文字叙述，保留下一项的选择 |
 | `longWaitProgress` | 关 | 已有说明的工具批次满 30 秒还没有新回复时也显示进度，需要开启 `liveProgress` |
 | `style` | 标准 | 每段进度上限：简洁 2 句 / 标准 3 句 / 详细 5 句 |
 | `contract` | 完整 | 精简版保留相同节奏，少写解释和例子 |

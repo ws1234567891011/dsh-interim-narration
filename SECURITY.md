@@ -34,8 +34,10 @@ form. You can expect an initial reply within a few days.
   the current batch summary, including pending counts by category. For consecutive quiet batches it also
   receives the previous batch's category codes and counts (total, failed and cancelled). It receives no
   call IDs, raw tool names, arguments, output, paths or message text from the projection.
-  The projection is excluded from session list summaries. Switching the strip off hides it; it does not
-  disable the host's own event log or checkpointing. No additional model requests are made.
+  The projection is excluded from session list summaries. Separately, when a batch can show progress,
+  the client checks visible text in the current streaming reply to decide when to hide the strip.
+  Turning the strip off skips that lookup and text check, not the host's projection, event log,
+  checkpointing or narration policy. No additional model requests are made.
 - The page keeps timing markers for up to 64 sessions in memory, keyed by session ID. They contain
   batch identifiers and timing information, not messages or tool details. They are not saved to disk
   or sent to a clock service.

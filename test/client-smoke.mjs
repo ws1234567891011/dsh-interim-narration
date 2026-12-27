@@ -1611,6 +1611,61 @@ control.close()
   const privateBlock = { kind: 'reasoning', get text() { throw new Error('not visible prose') } }
   const streamingTool = { kind: 'tool-call', get text() { throw new Error('not a text block') } }
   const formats = [blocks => modern({ blocks }), partial]
+  // A hidden dock has no use for a reply. It must still call its hooks in
+  // the same order, and inspect the current reply again on re-enabling.
+  {
+    const saved = scope.getSnapshot
+    const hooks = { store: react.useSyncExternalStore, effect: react.useEffect }
+    let expectedHooks, settings, log
+    try {
+      scope.getSnapshot = () => settings
+      react.useSyncExternalStore = (...args) => { log.push('settings'); return hooks.store(...args) }
+      react.useEffect = (...args) => { log.push('effect'); return hooks.effect(...args) }
+      for (const format of formats) {
+        let reads = 0, lookups = 0
+        const stream = format([{ kind: 'text', get text() { reads++; return '已返回 3 份。' } }])
+        const reply = new Proxy(stream, { get(target, key) { lookups++; return target[key] } })
+        function render(form, batch = row, session = s, chat = reply) {
+          settings = form
+          log = []
+          const entry = dock.Component({ ...props, session,
+            useProjection: () => { log.push('projection'); return batch },
+            useChat: select => { log.push('chat'); return select(chat) },
+            useMobile: () => { log.push('mobile'); return false },
+          })
+          const strip = entry.type(entry.props)
+          expectedHooks ??= log
+          assert.deepEqual(log, expectedHooks, 'never skip a hook when the strip switches off')
+          return strip
+        }
+        assert.equal(render(cfg({})), null)
+        assert.ok(reads > 0, 'an eligible strip must yield to actual prose')
+        const before = reads, priorLookups = lookups
+        for (const args of [
+          [cfg({ enabled: false })], [cfg({ liveProgress: false })], [{ ...snapshot, status: 'loading' }],
+          [cfg({ subagents: 'skip' }), row, child], [cfg({}), narrated],
+          [cfg({ longWaitProgress: true }), { ...narrated, cancelled: 1, done: row.total }],
+          [cfg({}), null], [cfg({}), { ...row, total: 0 }], [cfg({}), row, { ...s, removed: true }],
+          [cfg({}), row, { ...s, openState: 'error' }],
+        ]) {
+          assert.equal(render(...args), null)
+          assert.equal(reads, before, 'ineligible progress must not inspect live reply text')
+          assert.equal(lookups, priorLookups, 'ineligible progress must not look up chat nodes')
+        }
+        assert.equal(render(cfg({})), null, 'the same reply still takes over when the strip is re-enabled')
+        assert.ok(reads > before)
+        const resumed = reads
+        assert.equal(render(cfg({ longWaitProgress: true }), narrated), null)
+        assert.ok(reads > resumed, 'the long-wait opt-in must resume reply detection')
+        assert.ok(render(cfg({}), row, s, format([streamText('稍等。')])))
+        assert.equal(render(cfg({})), null)
+      }
+    } finally {
+      scope.getSnapshot = saved
+      react.useSyncExternalStore = hooks.store
+      react.useEffect = hooks.effect
+    }
+  }
   for (const format of formats) {
     for (const text of waits) {
       // Include partial contractions, punctuation and every possible text-block seam.
@@ -1961,8 +2016,12 @@ control.close()
       assert.deepEqual([...pending.keys()], [500])
       cleanup()
       now += 420
+      snapshot.value.liveProgress = false
       assert.equal(remote({ ...first, done: 1 }), null)
-      assert.deepEqual([...pending.keys()], [80], 'a remount reuses the time already observed')
+      assert.equal(pending.size, 0, 'a disabled strip must not schedule a reveal')
+      snapshot.value.liveProgress = true
+      assert.equal(remote({ ...first, done: 1 }), null)
+      assert.deepEqual([...pending.keys()], [80], 're-enabling the same batch reuses the time already observed')
       cleanup()
       now += 80
       const active = findNodes(remote(first), n => typeof n.type === 'function')[0]
@@ -2038,6 +2097,10 @@ control.close()
     assert.deepEqual([...pending.keys()], [30000])
     cleanup()
     now += 29999
+    snapshot.value.longWaitProgress = false
+    assert.equal(far(offClock), null)
+    assert.equal(pending.size, 0, 'turning off long waits does not start the ordinary 500ms delay')
+    snapshot.value.longWaitProgress = true
     for (const batch of [partialError, finished]) {
       assert.equal(show(batch), null, 'an error or return cannot shorten the wait')
       assert.deepEqual([...pending.keys()], [1])
