@@ -104,7 +104,15 @@ The "Replies kept after collapse" setting is what DSH 0.2.2 added: *All replies*
 
 The plugin registers two prompt sections and reads session events to detect language and silent tool steps. Failed attempts, interrupted replies and duplicate step events do not add silent steps. The plugin never appends messages itself or forces a model to narrate.
 
-Narration needs no extra model call. Check npm queries the registry; the optional interjection patch modifies local installation files. Saving submits only edited fields, and concurrent changes require review. Resetting one field preserves other unsaved edits.
+Narration needs no extra model call. Opening settings does not query npm. The optional interjection patch modifies local installation files. Saving submits only edited fields, and concurrent changes require review. Resetting one field preserves other unsaved edits.
+
+## Which version am I running?
+
+Select **Check npm** at the bottom of Settings → Interim narration. The number on this page identifies the plugin interface, not DSH itself.
+
+- **Different plugin versions on the page and host:** refresh the page. Restart DSH if they still differ. Updated clients and hosts can report this mismatch without waiting for npm.
+- **Matching versions:** the device running DSH checks npm. The marketplace catalog can lag behind. If a newer version is available, check whether you installed from npm or a local directory in Plugins. This check never installs an update.
+- **Check failed:** wait a few minutes if npm is limiting requests or reports a service error. If npm is unreachable, check the connection on the device running DSH. Late responses from a closed page won't replace a newer result.
 
 ## Cache impact
 
@@ -137,7 +145,6 @@ Since 1.0.1 both ship with the npm package and the GitHub release; each tab also
 ## 1.1.0 additions
 
 - **Configuration read errors**: the plugin keeps the last valid settings or contributes no prompts until the first successful read. DSH still validates configuration before loading the plugin.
-- **Check npm**: the page shows its own version and checks the host version before comparing it with npm. A mismatch calls for a refresh or restart. Nothing is installed automatically.
 - **Patch status**: compatibility is rechecked after installation changes. An old backup is never enough to authorize a restore.
 - **Subagent end-to-end test**: `npm run test:e2e:subagent` makes the parent agent call the real `subagent` tool and asserts the child request carries no narration section while the parent keeps both.
 

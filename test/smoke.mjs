@@ -48,6 +48,7 @@ import {
   SECTION_NAME,
   buildReminderText,
   META_ROUTE,
+  PLUGIN,
   VERSION,
   metaHandler,
   readLatestVersion,
@@ -1268,7 +1269,7 @@ test('a failed initial read is inert and recovery keeps disabled and skip polici
 test('manual version checks coalesce, report bad metadata and can retry', async () => {
   const realFetch = globalThis.fetch
   let calls = 0
-  globalThis.fetch = async () => ({ ok: true, json: async () => ++calls === 1 ? {} : { version: VERSION } })
+  globalThis.fetch = async () => ({ ok: true, json: async () => ++calls === 1 ? {} : { name: PLUGIN, version: VERSION } })
   try {
     const results = await Promise.all(Array.from({ length: 10 }, () => readLatestVersion(true)))
     assert.equal(calls, 1)
@@ -1279,29 +1280,92 @@ test('manual version checks coalesce, report bad metadata and can retry', async 
   } finally { globalThis.fetch = realFetch }
 })
 
-test('the meta route reports the installed and latest npm versions', async () => {
+async function versionRequest(query, method = 'GET') {
+  const reply = {}
+  await metaHandler({ method, url: `${META_ROUTE}?${query}` }, {
+    writeHead(code, headers) { reply.status = code; reply.headers = headers },
+    end(bytes) { if (bytes) reply.body = JSON.parse(String(bytes)) },
+  })
+  return reply
+}
+
+test('a stale interface gets the host version without starting or waiting for a registry lookup', async () => {
   const realFetch = globalThis.fetch
-  globalThis.fetch = async () => ({ ok: true, json: async () => ({ version: '9.9.9' }) })
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return { ok: true, json: async () => ({ name: PLUGIN, version: '9.9.9' }) }
+  }
   try {
-    const payload = await new Promise((resolve) => {
-      const res = {
-        status: 0,
-        writeHead(code) {
-          this.status = code
-        },
-        end(body) {
-          resolve({ status: this.status, body: JSON.parse(String(body)) })
-        },
-      }
-      metaHandler({ method: 'GET', url: '/dsh-interim-narration/meta?refresh=1' }, res)
-    })
+    const query = 'refresh=1&clientVersion=0.0.1'
+    const mismatch = await versionRequest(query)
+    assert.equal(calls, 0, 'a version mismatch is already known locally')
+    assert.equal(mismatch.status, 200)
+    assert.equal(mismatch.headers['cache-control'], 'no-store')
+    assert.deepEqual(mismatch.body, { ok: true, version: VERSION, latest: null, error: null, checkedAt: null })
+    assert.equal((await versionRequest(query, 'HEAD')).body, undefined)
+    assert.equal((await versionRequest('refresh=1', 'POST')).status, 405)
+    await metaHandler({ method: 'GET', url: `${META_ROUTE}?refresh=1` }, { destroyed: true })
+    assert.equal(calls, 0)
+    const payload = await versionRequest(`refresh=1&clientVersion=${encodeURIComponent(VERSION)}`)
     assert.equal(payload.status, 200)
     assert.equal(payload.body.version, VERSION)
     assert.equal(payload.body.latest, '9.9.9')
     assert.equal(payload.body.error, null)
+    assert.ok(Number.isFinite(Date.parse(payload.body.checkedAt)))
+    assert.equal(calls, 1)
+    assert.equal((await versionRequest(query)).body.latest, null, 'never attach a cached result to a mismatch')
+    assert.equal((await versionRequest('')).body.latest, '9.9.9', 'a mismatch must not overwrite the cached result')
+    assert.equal(calls, 1)
+    assert.equal((await versionRequest('refresh=1')).body.latest, '9.9.9', 'legacy clients can still refresh')
+    assert.equal(calls, 2)
   } finally {
     globalThis.fetch = realFetch
   }
+})
+
+test('a stale interface does not join another page’s pending npm request', async () => {
+  const realFetch = globalThis.fetch
+  let finish
+  globalThis.fetch = () => new Promise(resolve => { finish = resolve })
+  const lookup = readLatestVersion(true)
+  try {
+    const result = await Promise.race([
+      versionRequest('refresh=1&clientVersion=0.0.1'),
+      new Promise(resolve => setImmediate(() => resolve(null))),
+    ])
+    assert.equal(result?.body.version, VERSION)
+    assert.equal(result.body.latest, null)
+  } finally {
+    finish({ ok: true, json: async () => ({ name: PLUGIN, version: VERSION }) })
+    await lookup
+    globalThis.fetch = realFetch
+  }
+})
+
+test('registry errors are bounded, actionable and never echo request or response details', async () => {
+  const realFetch = globalThis.fetch
+  const detail = 'PRIVATE_NETWORK_DETAIL'
+  try {
+    for (const [errorCode, reply] of [
+      ['timeout', () => { throw Object.assign(new Error(detail), { name: 'TimeoutError' }) }],
+      ['network', () => { throw new Error(detail) }],
+      ['limited', () => ({ ok: false, status: 429 })],
+      ['service', () => ({ ok: false, status: 503 })],
+      ['service', () => ({ ok: false, status: 404 })],
+      ['invalid', () => ({ ok: true, json: async () => { throw new SyntaxError(detail) } })],
+      ['invalid', () => ({ ok: true, json: async () => ({ name: detail, version: '9.9.9' }) })],
+      ['invalid', () => ({ ok: true, json: async () => ({ name: PLUGIN, version: detail.repeat(100) }) })],
+    ]) {
+      globalThis.fetch = async () => reply()
+      const { body } = await versionRequest(`refresh=1&clientVersion=${VERSION}`)
+      assert.equal(body.version, VERSION)
+      assert.equal(body.latest, null)
+      assert.equal(body.errorCode, errorCode)
+      assert.ok(body.error, 'older clients still receive a readable failure')
+      assert.doesNotMatch(JSON.stringify(body), /PRIVATE_NETWORK_DETAIL/)
+    }
+  } finally { globalThis.fetch = realFetch }
 })
 
 // The live benchmark is opt-in. Its scoring rules must also hold offline.

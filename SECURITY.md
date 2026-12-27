@@ -42,5 +42,9 @@ form. You can expect an initial reply within a few days.
   its location). Only an explicit action on a compatible legacy build can replace it. Files with
   integrity metadata on the target module, ambiguous matches or mismatched backups are refused.
   Reverting also requires an exact backup. Neither opening the page nor checking status writes files.
-- Network: the version-check button fetches the package's `latest` dist-tag from the npm registry.
-  The host supplies `@deepseek-ai/schemastery` at runtime; tests install it locally.
+- Network: the version-check button sends the interface version to the DSH host. Since 1.4.4,
+  a host that receives a mismatched interface version answers locally. Otherwise it requests the
+  fixed `dsh-interim-narration/latest` endpoint on `registry.npmjs.org` without forwarding the
+  interface version, messages or settings. The host returns predefined errors, not raw exceptions.
+  This check never installs software.
+- The host supplies `@deepseek-ai/schemastery` at runtime; tests install it locally.

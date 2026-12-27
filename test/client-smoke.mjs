@@ -3,7 +3,7 @@
 // plus the top-level Settings section while the settings namespace is served.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { buildPreview as hostBuildPreview, resolveConfig as hostResolveConfig } from '../lib/core.js'
+import { buildPreview as hostBuildPreview, resolveConfig as hostResolveConfig, PLUGIN, readLatestVersion } from '../lib/core.js'
 import { PROGRESS_KEY, progressProjection } from '../lib/progress.js'
 
 const clientPath = new URL('../lib/client.js', import.meta.url)
@@ -428,6 +428,12 @@ const versionButton = findNodes(
   (node) => node.type === 'button' && String(node.children?.[0] ?? '').endsWith('versionCheck'),
 )[0]
 assert.ok(versionButton, 'page must offer an npm update check')
+const versionBox = findNodes(container, node => node.props?.key === 'version')[0]
+assert.equal(versionBox.props.style.overflowWrap, 'anywhere')
+const versionStatus = findNodes(versionBox, node => node.props?.role === 'status')
+assert.equal(versionStatus.length, 1, 'the live region must exist before the first check')
+assert.equal(versionStatus[0].props['aria-atomic'], true)
+assert.equal(versionStatus[0].children[0], '')
 
 // --- `/narration` command ---------------------------------------------------
 const command = commandRegistrations[0]
@@ -618,6 +624,124 @@ assert.equal(version('1.2.1', '1.3.0', '1.3.1'), 'versionMismatch')
 assert.equal(moduleExports.__versionInfo(null).kind, 'versionInvalid')
 assert.equal(moduleExports.__versionInfo({ ok: false }).kind, 'versionInvalid')
 assert.equal(moduleExports.__versionInfo({ ok: true, version: '1.3.1', error: 'offline' }, '1.3.1').kind, 'failed')
+
+// Neither half may accept a registry string that the other half rejects.
+{
+  const original = globalThis.fetch
+  try {
+    for (const [valid, samples] of [
+      [true, ['0.0.0', '1.2.3-0', '1.2.3-rc.2+win.01', '1.2.3-02a', '1.2.3+' + 'a'.repeat(250)]],
+      [false, ['01.2.3', '1.03.1', '1.3.1-rc.02', '1.2.3+a+b', '1.2.3-rc..2', '1.2.3+', '1.2.3+' + 'a'.repeat(251)]],
+    ]) {
+      for (const sample of samples) {
+        globalThis.fetch = async () => ({ ok: true, json: async () => ({ name: PLUGIN, version: sample }) })
+        const result = await readLatestVersion(true)
+        assert.equal(result.latest, valid ? sample : null, sample)
+        assert.equal(result.errorCode, valid ? undefined : 'invalid', sample)
+        assert.equal(version('1.2.3', sample) !== 'versionInvalid', valid, sample)
+      }
+    }
+  } finally { globalThis.fetch = original }
+}
+
+// The real button sends just the interface version to the local Host. It
+// must not call npm directly, even if two click events arrive in one render.
+{
+  const original = globalThis.fetch
+  const localCalls = []
+  try {
+    globalThis.fetch = async (url, init) => {
+      localCalls.push({ url, init })
+      return { ok: true, json: async () => ({ ok: true, version: moduleExports.__version, latest: '2.0.0' }) }
+    }
+    await Promise.all([versionButton.props.onClick(), versionButton.props.onClick()])
+    assert.equal(localCalls.length, 1, 'rapid clicks share one request')
+    assert.equal(localCalls[0].url, `/dsh-interim-narration/meta?refresh=1&clientVersion=${encodeURIComponent(moduleExports.__version)}`)
+    assert.ok(localCalls[0].init.signal instanceof AbortSignal)
+    await versionButton.props.onClick()
+    assert.equal(localCalls.length, 2, 'a completed lookup can be refreshed')
+  } finally { globalThis.fetch = original }
+}
+
+{
+  const latest = { ok: true, version: moduleExports.__version, latest: moduleExports.__version }
+  const untrusted = 'PRIVATE_NETWORK_DETAIL'
+  for (const [errorCode, kind] of [['timeout', 'versionTimeout'], ['limited', 'versionLimited'], ['service', 'versionService'],
+    ['invalid', 'versionInvalid'], ['network', 'failed'], ['constructor', 'failed'], [undefined, 'failed']]) {
+    const result = moduleExports.__versionInfo({ ...latest, error: untrusted, errorCode })
+    assert.deepEqual(result, { kind }, 'do not echo raw errors, including those from old hosts')
+    for (const lang of ['zh', 'en']) assert.ok(messages[lang][kind === 'failed' ? 'versionFailed' : kind])
+  }
+  assert.equal(moduleExports.__versionInfo({ ...latest, version: '0.0.1', error: untrusted, errorCode: 'timeout' }).kind,
+    'versionMismatch', 'the running plugin version takes priority over npm')
+
+  const attempts = [], events = []
+  const check = moduleExports.__createVersionCheck(event => events.push(event), (url, { signal }) =>
+    new Promise((resolve, reject) => attempts.push({ signal, resolve, reject })))
+  assert.equal(attempts.length, 0, 'opening the settings never checks npm')
+  const closed = check.run()
+  assert.deepEqual(events, [{ kind: 'checking' }])
+  check.close()
+  assert.equal(attempts[0].signal.aborted, true, 'unmount aborts the pending check')
+  const retry = check.run()
+  attempts[1].resolve({ ok: true, json: async () => latest })
+  await retry
+  assert.equal(events.at(-1).kind, 'versionLatest')
+  const accepted = events.length
+  attempts[0].reject(new Error(untrusted))
+  await closed
+  assert.equal(events.length, accepted, 'a late error cannot overwrite a new result')
+  const denied = check.run()
+  attempts[2].resolve({ ok: false, status: 401 })
+  await denied
+  assert.deepEqual(events.at(-1), { kind: 'versionHostUnavailable' })
+  const malformed = check.run()
+  attempts[3].resolve({ ok: true, json: async () => { throw new SyntaxError(untrusted) } })
+  await malformed
+  assert.deepEqual(events.at(-1), { kind: 'versionInvalid' })
+  const offline = check.run()
+  attempts[4].reject(new Error(untrusted))
+  await offline
+  assert.deepEqual(events.at(-1), { kind: 'versionHostUnavailable' })
+  for (const lang of ['zh', 'en']) assert.ok(messages[lang].versionHostUnavailable)
+  assert.doesNotMatch(JSON.stringify(events), /PRIVATE_NETWORK_DETAIL/)
+  check.close()
+}
+
+// A slow body may finish even after abort. A timeout unlocks the button but
+// must not let that stale body overwrite the result of a successful retry.
+{
+  const original = { setTimeout, clearTimeout }
+  const timers = new Map()
+  const events = []
+  let complete, signal
+  const check = moduleExports.__createVersionCheck(event => events.push(event), async (_, options) => {
+    if (!signal) {
+      signal = options.signal
+      return { ok: true, json: () => new Promise(resolve => { complete = resolve }) }
+    }
+    return { ok: true, json: async () => ({ ok: true, version: moduleExports.__version, latest: moduleExports.__version }) }
+  })
+  try {
+    globalThis.setTimeout = (callback, ms) => { timers.set(callback, ms); return callback }
+    globalThis.clearTimeout = handle => timers.delete(handle)
+    const slow = check.run()
+    await Promise.resolve()
+    assert.deepEqual([...timers.values()], [10000])
+    timers.keys().next().value()
+    assert.equal(signal.aborted, true)
+    assert.equal(timers.size, 0)
+    assert.equal(events.at(-1).kind, 'versionTimeout')
+    await check.run()
+    complete({ ok: true, version: '0.0.1', latest: '9.9.9' })
+    await slow
+    assert.deepEqual(events.map(event => event.kind), ['checking', 'versionTimeout', 'checking', 'versionLatest'])
+    assert.equal(timers.size, 0, 'a completed retry cleans up its timer')
+  } finally {
+    check.close()
+    Object.assign(globalThis, original)
+  }
+}
 
 // The real tab controller, with explicitly ordered network completions. No
 // real host calls, archive writes or timing assumptions in these tests.
