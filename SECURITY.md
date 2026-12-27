@@ -28,6 +28,9 @@ form. You can expect an initial reply within a few days.
   current batch reach the strip, not IDs, raw tool names, arguments, output, paths or message text. The
   projection is excluded from session list summaries. Switching the strip off hides it; it does not
   disable the host's own event log or checkpointing. No additional model requests are made.
+- The page keeps timing markers for up to 64 sessions in memory, keyed by session ID. They contain
+  batch identifiers and timing information, not messages or tool details. They are not saved to disk
+  or sent to a clock service.
 - The enforcement state machine subscribes to `session/event` **read-only**; it keeps an in-memory
   per-session counter (bounded to 200 sessions, LRU) and never writes to the session.
 - Debug logging writes a local file (default `~/.dsh/dsh-interim-narration.log`) containing the

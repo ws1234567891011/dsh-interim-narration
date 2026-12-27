@@ -97,6 +97,7 @@ const commandUi = {
   decorate: () => () => {},
 }
 const ctx = {
+  get: name => name === 'connection' ? { isLoopback: true } : undefined,
   effect: (fn, label) => {
     calls.push(['effect', label])
     const dispose = fn()
@@ -144,7 +145,18 @@ const ctx = {
   },
 }
 
-moduleExports.apply(ctx)
+// The local Desktop surface owns the Host; a loopback URL alone may be a
+// port forward. Keep the test marker scoped to plugin activation.
+function mountDesktop(context) {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'dshDesktop')
+  try {
+    if (!prior) Object.defineProperty(globalThis, 'dshDesktop', { configurable: true, value: {} })
+    moduleExports.apply(context)
+  } finally {
+    if (!prior) delete globalThis.dshDesktop
+  }
+}
+mountDesktop(ctx)
 
 assert.ok(calls.some(([k, ns]) => k === 'locale.register' && ns === 'interimNarration'))
 assert.ok(calls.some(([k, namespaces]) => k === 'whileServed' && namespaces.includes('dsh-interim-narration')))
@@ -686,8 +698,8 @@ control.close()
     useProjection(name) { assert.equal(name, PROGRESS_KEY); return progressProjection.wire.view(state) },
     useChat: selector => selector(partial([])),
   }
-  function current(overrides = {}) {
-    const entry = dock.Component({ ...props, ...overrides })
+  function current(overrides = {}, target = dock) {
+    const entry = target.Component({ ...props, ...overrides })
     const strip = entry && entry.type(entry.props)
     return strip && strip.type(strip.props)
   }
@@ -789,11 +801,14 @@ control.close()
   // Exercise the real timer callbacks without a wall-clock wait. Cleanup must
   // cancel both the first-paint grace period and the separate elapsed clock.
   const clock = { now: Date.now, setTimeout, clearTimeout, setInterval, clearInterval }
+  const performanceDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'performance')
   const hooks = { useEffect: react.useEffect, useState: react.useState }
   const pending = new Map()
-  let now = 50000, cleanup, nextValue
+  let now = 50000, wallJump = 0, cleanup, nextValue
   try {
-    Date.now = () => now
+    Date.now = () => now + wallJump
+    Object.defineProperty(globalThis, 'performance', { configurable: true,
+      value: { timeOrigin: 50000, now: () => now - 50000 } })
     globalThis.setTimeout = (callback, ms) => {
       assert.equal(pending.size, 0, 'only one wake-up should be outstanding')
       pending.set(ms, () => { pending.delete(ms); callback() })
@@ -849,10 +864,12 @@ control.close()
     const elapsed = findNodes(show(fresh), n => typeof n.type === 'function')[0]
     assert.equal(elapsed.type(elapsed.props), null, 'short batches have no elapsed label')
     assert.deepEqual([...pending.keys()], [9500], 'no unnecessary tick at five seconds')
+    wallJump = 60000
     now += 9500
     pending.get(9500)()
-    assert.equal(nextValue, 10)
+    assert.equal(nextValue, 10, 'a system clock adjustment must not add a minute to the running batch')
     assert.deepEqual([...pending.keys()], [5000])
+    wallJump = -60000
     now += 12750
     pending.get(5000)()
     assert.equal(nextValue, 22, 'a throttled tab reads actual elapsed seconds instead of replaying ticks')
@@ -861,11 +878,101 @@ control.close()
     assert.equal(pending.size, 0, 'unmount cancels a rescheduled tick')
     const elapsedLabel = elapsed.type(elapsed.props)
     assert.equal(elapsedLabel.props['aria-live'], 'off', 'timer must not repeatedly interrupt screen readers')
+    assert.match(elapsedLabel.children[0], /progressElapsed/, 'known desktop start stays exact on clock rollback')
     assert.notEqual(elapsedLabel.props.style?.marginInlineStart, 'auto', 'timer must not push the group to the left')
     cleanup()
     assert.equal(pending.size, 0, 'the elapsed clock stops on unmount')
+    wallJump = 60000
+    const corrected = { ...row, turn: 2, startedAt: now, graceStartedAt: now }
+    assert.equal(show(corrected), null, 'a clock jump before first observation must not skip the grace period')
+    assert.deepEqual([...pending.keys()], [500])
+    cleanup()
+    now += 10000
+    const correctedClock = findNodes(show(corrected), n => typeof n.type === 'function')[0]
+    const correctedLabel = correctedClock.type({ ...correctedClock.props, t: key => messages.en[key] })
+    assert.match(correctedLabel.children[0], /at least 10s/)
+    cleanup()
+    wallJump = 0
+
+    moduleExports.apply(ctx)
+    const forwardedDock = registered['conversation.input.dock']
+    const forwarded = { ...row, startedAt: now - 60000, graceStartedAt: now - 60000 }
+    assert.equal(current({ useProjection: () => forwarded }, forwardedDock), null,
+      'a browser visiting a localhost tunnel must not assume it shares the Host clock')
+    assert.deepEqual([...pending.keys()], [500])
+    cleanup()
+
+    // A remote Host can be ahead OR behind. Neither timestamp is a duration.
+    // Observe through the real dock, including a remount and a new batch.
+    moduleExports.apply({ ...ctx, get: name => name === 'connection' ? { isLoopback: false } : undefined })
+    const remoteDock = registered['conversation.input.dock']
+    for (const skew of [-60000, 60000]) {
+      const id = `remote-${skew}`
+      const remote = (batch, sessionId = id) => current({ sessionId, session: { ...s, sessionId },
+        useProjection: () => batch }, remoteDock)
+      const stamp = now + skew
+      const first = { ...row, startedAt: stamp, graceStartedAt: stamp }
+      assert.equal(remote(first), null, 'a remote clock cannot skip the reveal delay')
+      assert.deepEqual([...pending.keys()], [500])
+      cleanup()
+      now += 420
+      assert.equal(remote({ ...first, done: 1 }), null)
+      assert.deepEqual([...pending.keys()], [80], 'a remount reuses the time already observed')
+      cleanup()
+      now += 80
+      const active = findNodes(remote(first), n => typeof n.type === 'function')[0]
+      assert.equal(active.type(active.props), null)
+      assert.deepEqual([...pending.keys()], [9500])
+      now += 9500
+      pending.get(9500)()
+      assert.equal(nextValue, 10, 'remote elapsed is measured from observation, not wall-clock subtraction')
+      cleanup()
+      const remount = findNodes(remote({ ...first, done: 2 }), n => typeof n.type === 'function')[0]
+      const label = remount.type({ ...remount.props, t: key => messages.zh[key] })
+      assert.match(label.children[0], /至少.*10 秒/)
+      assert.equal(label.props['aria-live'], 'off')
+      cleanup()
+      assert.equal(remote(first, id + '-other'), null, 'equal timestamps in another session have their own delay')
+      cleanup()
+      const later = { ...first, startedAt: stamp + 10000, step: 2, turnTotal: 4 }
+      const next = findNodes(remote(later), n => typeof n.type === 'function')[0]
+      assert.equal(next.type(next.props), null, 'a new batch inherits the reveal, not elapsed time')
+      assert.deepEqual([...pending.keys()], [10000])
+      cleanup()
+      assert.equal(remote(null), null)
+      assert.equal(remote(first), null, 'a cleared projection forgets its observation')
+      assert.deepEqual([...pending.keys()], [500])
+      cleanup()
+      assert.equal(pending.size, 0)
+    }
+
+    // A fresh plugin instance starts with no remembered clocks. Revisit the
+    // oldest of 64 sessions so the 65th must evict the second, not the first.
+    mountDesktop({ ...ctx, get: undefined })
+    const unknownDock = registered['conversation.input.dock']
+    const observedBatch = { ...row, startedAt: now - 60000, graceStartedAt: now - 60000 }
+    const observe = (id, batch = observedBatch) => {
+      const sessionId = `clock-${id}`
+      return current({ sessionId, session: { ...s, sessionId }, useProjection: () => batch }, unknownDock)
+    }
+    for (let id = 0; id < 64; id++) {
+      assert.equal(observe(id), null, 'unknown connection starts with observation, not wall time')
+      cleanup()
+    }
+    now += 10000
+    assert.ok(observe(0))
+    assert.equal(observe(64), null)
+    cleanup()
+    assert.ok(observe(0), 'recently revisited session survives eviction')
+    assert.equal(observe(1), null, 'evicted session starts a fresh observation')
+    cleanup()
+    assert.equal(observe(0, { ...observedBatch, turn: 2 }), null, 'a new turn never inherits the previous reveal')
+    cleanup()
+    assert.equal(pending.size, 0)
   } finally {
     Date.now = clock.now
+    if (performanceDescriptor) Object.defineProperty(globalThis, 'performance', performanceDescriptor)
+    else delete globalThis.performance
     for (const key of ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']) globalThis[key] = clock[key]
     Object.assign(react, hooks)
   }

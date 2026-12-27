@@ -26,7 +26,9 @@ Those paragraphs are progress notes for you, not the model's private reasoning.
 
 Two of three calls in this batch returned, one with an error. This is not a percentage of the whole task. A command returning does not mean the tests passed. Calls marked as cancelled by DSH count toward the returned total, but are listed separately from errors. When all calls return without cancellations, the strip says “Waiting for the assistant”. It goes away when the assistant replies or the turn ends. It never inserts a chat message.
 
-The strip is centered above the input. Consecutive batches without a note share one half-second delay, even if you switch away and back. On desktop, the elapsed label appears after 10 seconds. It measures the current batch only, including the wait for the assistant to respond.
+The strip is centered above the input. Consecutive batches without a note share one half-second delay. On wide screens, the elapsed label appears after 10 seconds. It measures the current batch only, including the wait for the assistant to respond.
+
+Local Desktop normally counts from the start of the batch. In a browser (even through a localhost tunnel), or if a clock jump is detected, the page counts from when it first saw the batch. “Batch: at least 10s elapsed” is a lower bound, not a guess about the time before you connected. Switching sessions on the same page preserves timing for up to 64 recent sessions. Reloading the page or evicting an old entry starts a new observation.
 
 ## Screenshots
 
