@@ -939,8 +939,27 @@ control.close()
       assert.equal(next.type(next.props), null, 'a new batch inherits the reveal, not elapsed time')
       assert.deepEqual([...pending.keys()], [10000])
       cleanup()
+      // Replay the exact same identity, not an earlier batch with a different
+      // step or start. A missing snapshot hides the strip but is not an end.
+      now += 12000
+      assert.equal(remote(undefined), null)
+      const resumedClock = findNodes(remote(later), n => typeof n.type === 'function')[0]
+      const resumedLabel = resumedClock.type({ ...resumedClock.props, t: key => messages.en[key] })
+      assert.match(resumedLabel.children[0], /at least 12s/, 'a temporarily missing projection preserves elapsed time')
+      cleanup()
       assert.equal(remote(null), null)
-      assert.equal(remote(first), null, 'a cleared projection forgets its observation')
+      const replay = findNodes(remote(later), n => typeof n.type === 'function')[0]
+      assert.equal(replay.type(replay.props), null, 'a cleared projection forgets the very same batch clock')
+      assert.deepEqual([...pending.keys()], [10000], 'elapsed starts over even when host timestamps reveal the strip')
+      cleanup()
+      // A first batch has no earlier Host time to justify immediate reveal.
+      assert.equal(remote(null), null)
+      assert.equal(remote(first), null)
+      cleanup()
+      now += 500
+      assert.ok(remote(first))
+      assert.equal(remote(null), null)
+      assert.equal(remote(first), null, 'a cleared projection also forgets the same batch reveal deadline')
       assert.deepEqual([...pending.keys()], [500])
       cleanup()
       assert.equal(pending.size, 0)
