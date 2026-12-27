@@ -22,6 +22,7 @@ jobs:
   release:
     name: Publish
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
     steps:
@@ -33,18 +34,19 @@ jobs:
           fi
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ env.TAG }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          # Writes the .npmrc that makes NODE_AUTH_TOKEN usable. When switching
-          # to Trusted Publishing this line must go away again.
+          package-manager-cache: false
+          # The generated npmrc references NODE_AUTH_TOKEN. Only the publish
+          # step below receives a token; public installs need none.
           registry-url: https://registry.npmjs.org
 
       # The entry test imports the real entry point, which resolves the host's
@@ -130,7 +132,7 @@ jobs:
 
       - name: Create GitHub Release
         if: success() && (steps.registry.outputs.publish == 'false' || steps.publish.outcome == 'success')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ env.TAG }}
           name: ${{ env.TAG }}

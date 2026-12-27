@@ -23,12 +23,15 @@ jobs:
             os: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Use Node.js ${{ matrix.node }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
+          package-manager-cache: false
 
       # Both source and archive entry tests use the peer supplied by DSH.
       - name: Install dev dependencies
@@ -64,12 +67,13 @@ jobs:
       DSH_E2E_REQUIRED: '1'
       DSH_TEST_VERSION: ${{ matrix.dsh }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.22.3'
+          package-manager-cache: false
       - name: Install pinned DSH outside the plugin checkout
         run: |
           npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/dsh-cli" "@deepseek-ai/dsh@$DSH_TEST_VERSION"
