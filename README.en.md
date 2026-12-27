@@ -30,9 +30,9 @@ When a batch mixes tool categories, the first result reveals which categories ar
 
 Consecutive quiet batches show the previous batch's categories and counts alongside the current activity. Only the most recent fully returned batch is included, without paths or tool content. When all calls return without cancellations, the strip says “Waiting for the assistant”. A model retry keeps returned progress visible.
 
-As the assistant streams “Working on it” or “I’m working on it”, the strip stays visible rather than disappearing at the first letter. A concrete update such as “I’m working on item 2” takes its place. Even if the final answer is just “OK”, the strip clears when the answer is committed. It never edits the assistant's words or inserts a chat message.
+As the assistant streams “One moment, please” or “I’m still working on it”, the strip stays visible rather than disappearing at the first letter. A concrete update such as “I’m working on item 2” takes its place. Even if the final answer is just “OK”, the strip clears when the answer is committed. It never edits the assistant's words or inserts a chat message.
 
-The strip is centered above the input. Consecutive batches without a note share one half-second delay. On wide screens, the elapsed label appears after 10 seconds. It measures the current batch only, including the wait for the assistant to respond.
+The strip is centered above the input. Consecutive batches without a concrete update share one half-second delay. “One moment, please” alone still counts as silence, even with the 30-second option off. On wide screens, the elapsed label appears after 10 seconds. It measures the current batch only, including the wait for the assistant to respond.
 
 **The assistant said what it would do, then went quiet?** Under **Settings → Interim narration → Basics**, enable “Also show progress after 30 seconds for batches with a note” and save. This option is off by default and requires “Show tool progress”.
 

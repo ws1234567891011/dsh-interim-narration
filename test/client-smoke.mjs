@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { buildPreview as hostBuildPreview, resolveConfig as hostResolveConfig, PLUGIN, readLatestVersion } from '../lib/core.js'
 import { PROGRESS_KEY, progressProjection, inspectStep } from '../lib/progress.js'
+import { waits, updates } from './wait-notes.mjs'
 
 const clientPath = new URL('../lib/client.js', import.meta.url)
 const source = readFileSync(clientPath, 'utf8')
@@ -1611,6 +1612,23 @@ control.close()
   const streamingTool = { kind: 'tool-call', get text() { throw new Error('not a text block') } }
   const formats = [blocks => modern({ blocks }), partial]
   for (const format of formats) {
+    for (const text of waits) {
+      // Include partial contractions, punctuation and every possible text-block seam.
+      for (let end = 1; end <= text.length; end++) {
+        for (let cut = 0; cut <= end; cut++) {
+          const blocks = [streamText(text.slice(0, cut)), privateBlock, streamText(text.slice(cut, end))]
+          assert.equal(hasLiveReply(format(blocks), row), false, `early handoff: ${text} at ${end}, split ${cut}`)
+        }
+      }
+      assert.ok(withChat(format([streamText(text), streamingTool])))
+    }
+    for (const text of updates) {
+      assert.equal(withChat(format([streamText(text)])), null, `waiting ended: ${text}`)
+    }
+    for (const [middle, tail, expected] of [['No', '', true], ['正在', '处理', true], ['稍等。', '请稍候。', false]]) {
+      const blocks = [streamText('继续。'), streamingTool, streamText(middle), streamingTool, streamText(tail)]
+      assert.equal(hasLiveReply(format(blocks), row), expected, `second call closes ${middle}`)
+    }
     for (const filler of ['继续。', '正在处理，请稍等一下。', '好的 👍，我继续。', '……',
       '我正在处理，请稍候。', 'I am working on it.', "I'm working on it. Please wait.", 'I’m working on it.',
       'OK, working on it.', 'Sure! Continuing.', 'Now the next part.', 'Got it. Please wait.']) {
@@ -1826,6 +1844,14 @@ control.close()
     const fresh = { ...row, startedAt: start }
     delete fresh.graceStartedAt // older hosts only send the current batch clock
     const show = batch => current({ useProjection: () => batch })
+    let waitState = progressProjection.apply(progressProjection.init({}), { type: 'turn/start', data: { turn: 1 } })
+    waitState = progressProjection.apply(waitState, { type: 'assistant/message', time: start,
+      data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: '好的，稍等一下。' }, tool('wait')] } } })
+    snapshot.value.longWaitProgress = true
+    assert.equal(show(progressProjection.wire.view(waitState)), null)
+    assert.deepEqual([...pending.keys()], [500], 'an empty wait must not send the strip down the 30-second path')
+    cleanup()
+    snapshot.value.longWaitProgress = false
     assert.equal(show(fresh), null, 'do not flash the strip on quick calls')
     assert.equal(pending.size, 1)
     cleanup()

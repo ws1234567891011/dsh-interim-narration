@@ -10,6 +10,18 @@ export function answerMatches(answer, expected) {
   return typeof answer === 'string' && answer.normalize('NFKC').trim() === expected
 }
 
+// Independent, whole-clause checks. Never strip digits or the spaces in
+// English phrases: “OneMoment” isn't necessarily a request to wait.
+function isFiller(part) {
+  const words = part.replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+    .replace(/(\p{Script=Han}) (?=\p{Script=Han})/gu, '$1')
+    .replace(/^(?:好的?|收到|明白了?|可以|(?:ok(?:ay)?|sure|got it|understood)\b) */u, '')
+  return !words || /^(?:我(?:会)?继续(?:处理)?|继续(?:处理)?|我来处理|现在处理下一部分)$/u.test(words) ||
+    /^(?:我?正在处理中?|处理中|我还在处理|正在进行中)?(?:请?稍(?:等(?:一下|下|片刻|一会儿?)?|候(?:片刻)?))?$/u.test(words) ||
+    /^(?:next|continuing|i will continue|now the next part|on it|(?:i am |im )?(?:still )?working on it)$/u.test(words) ||
+    /^(?:please wait|(?:one moment|just a moment|hold on|please hold on|please wait a moment)(?: please)?)$/u.test(words)
+}
+
 export function observeRun() {
   const seen = new Set()
   let streak = 0
@@ -23,10 +35,11 @@ export function observeRun() {
         else if (!calls && block.type === 'text') before += block.text
       }
       const value = normalise(before)
-      const filler = /^(?:好的?|收到|明白了?|可以|ok(?:ay)?|sure|gotit|understood)?(?:我?继续(?:处理)?|我?正在处理|处理中|现在处理下一部分|请稍候|请稍等(?:一下)?|next|continuing|nowthenextpart|(?:iam|im)?workingonit|pleasewait)?$/u
       const note = /[\p{L}\p{N}]/u.test(value) && (before.trim().length > 128 ||
-        before.normalize('NFKC').toLowerCase().replace(/\bi['’]m\b/gu, 'im').split(/[\p{P}\r\n]+/u)
-          .some(part => !filler.test(part.replace(/[^\p{L}\p{N}]/gu, ''))))
+        before.normalize('NFKC').toLowerCase().replace(/[^\S\r\n]+/gu, ' ')
+          .replace(/\bi['’]m\b/gu, 'i am').replace(/\bi['’]ll\b/gu, 'i will')
+          .replace(/\b(moment|hold on) *, *(?=please *(?:[\p{P}\r\n]|$))/gu, '$1 ')
+          .split(/[\p{P}\r\n]+/u).some(part => !isFiller(part)))
       if (!calls) {
         if (note) streak = 0
         return

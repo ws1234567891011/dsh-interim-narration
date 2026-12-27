@@ -31,9 +31,11 @@ npm test
 
 子代理测试中的 `mixed-quiet` 和 `mixed-narrated` 把 `subagent` 和 `list_agents` 放在同一批。后者带开场说明并启用 `longWaitProgress`。探针按结果的调用 ID 核对进度：`pendingCounts` 与 `categories` 顺序一致，从 `[1, 1]` 变成 `[0, 1]` 或 `[1, 0]`，最后是 `[0, 0]`；最终回答会清空进度。调用 ID 不出现在客户端视图中。`short-quiet` 则把两个工具放在相邻批次，检查上批摘要不夹带当前批的待返回计数。回环只验证宿主投影，30 秒的显示边界由客户端测试用可控时钟验证。
 
+`waiting-only` 和 `update-after-wait` 区分只说「稍等」和等待语后跟具体说明的批次。更新短句识别规则时，在 `test/wait-notes.mjs` 同时添加等待语和容易混淆的实质回复。宿主投影、独立评测和新旧两种客户端流都用这些例子；客户端还逐字检查拆块位置，确保进度行不闪退。投影计算规则改变时要递增 `stateVersion`，避免沿用旧判定。
+
 前缀测试覆盖 `openai-completions`、`openai-responses` 和 `anthropic-messages`。每种接口分别开关加压，跑持续静默、恢复汇报后再次静默两种场景，共 12 组。每组用中文提示词，分 13 批调用 `list_agents`，再给最终答案。
 
-- 关闭加压：14 次请求都没有新提醒。开启加压：两种场景都在第 1、4 批后追加提醒。只有 Messages 模拟接口声明 `supportsMidConvoSystemMessages: true`，且只在恢复场景的第 8 批后多一次。第 7 批的「我正在处理」不能算有效进展，第 9 批恢复后不再追加。
+- 关闭加压：14 次请求都没有新提醒。开启加压：两种场景都在第 1、4 批后追加提醒。只有 Messages 模拟接口声明 `supportsMidConvoSystemMessages: true`，且只在恢复场景的第 8 批后多一次。第 6–8 批只有中英文等待语，不能算有效进展，第 9 批恢复后不再追加。
 - 比较指令、工具定义和每条已发送消息的摘要。Messages 仅允许上次尾消息最后一个块移除 `ephemeral` 缓存标记；不能忽略工具结果里的同名字段。原生追加的提醒必须来自 `system` 角色，不从工具参数或结果提取正文。日志不输出请求原文。测试验证的是请求序列，不是服务端命中率。
 
 设置页预览假设每批一次调用。用 `buildReminderText` 或 `buildPreview` 模拟连续静默的并行批次时，除 `silentSteps` 和累计 `toolCalls` 外，还可传 `callsBeforeLastThree`，表示最后三批之前的累计调用数；省略时按最后三批各一次计算。运行时直接按事件计数，无需推算。

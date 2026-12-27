@@ -14,6 +14,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { answerMatches, observeRun, summarise, totals } from './ab/metrics.mjs'
 import { progressProjection as progress, inspectStep } from '../lib/progress.js'
+import { waits, updates } from './wait-notes.mjs'
 import {
   apply,
   inject,
@@ -1685,6 +1686,7 @@ const viewOf = state => progress.wire.viewSchema.parse(progress.wire.view(progre
 
 test('the prompt’s standalone filler examples do not hide progress or defeat the missed-opening reminder', () => {
   for (const [words, substantive] of [
+    ...waits.map(words => [words, false]), ...updates.map(words => [words, true]),
     ['继续。', false], ['收到，继续。', false], ['好的 👍', false], ['正在处理……', false], ['我继续处理。', false],
     ['Next.', false], ['OK, working on it.', false], ['👍 Okay, continuing.', false], ['好的，继续核对金额。', true],
     ['正在处理第 3 批。', true], ['Next: verify the build.', true], ['OK, working on item 2.', true],
@@ -1716,6 +1718,36 @@ test('the prompt’s standalone filler examples do not hide progress or defeat t
       assert.equal(viewOf(progress.apply(startProgress(), e)).narrated, substantive, words)
     }
   }
+})
+
+test('each tool closes a visible text segment; only the first can be the opening', () => {
+  const text = text => ({ type: 'text', text })
+  const hidden = { type: 'reasoning', get text() { throw new Error('not a visible note') } }
+  for (const [middle, tail, expected] of [
+    ['No', '', true], ['正在', '处理', true], ['稍等', '已查到 2 笔。', true],
+    ['稍等一下。', '请稍候。', false], ['One moment, please.', 'Still working on it.', false],
+  ]) {
+    const event = batchEvent([text('好的。'), call('a'), text(middle.slice(0, 1)), hidden, text(middle.slice(1)), call('b'), text(tail)])
+    assert.deepEqual(inspectStep(event.data.message), { hasText: true, toolCalls: 2, hasNote: false, narrated: expected }, middle)
+    assert.equal(viewOf(progress.apply(startProgress(), event)).narrated, expected, middle)
+  }
+  assert.ok(progress.stateVersion > 8, 'replay old checkpoints with the new classification')
+})
+
+test('waiting phrases keep the shared reveal time and cannot interrupt a reminder streak', () => {
+  const p = narrationProbe()
+  let state = startProgress()
+  for (const [i, text] of ['好的，稍等一下。', 'One moment, please.', '正在处理中。', 'I’m still working on it.'].entries()) {
+    const step = i + 1, id = `call-${step}`
+    p.step(step, 1, text)
+    assert.match(p.reminder(), step < 4 ? /最近一轮出现过/ : /进度检查：/)
+    state = progress.apply(state, batchEvent([{ type: 'text', text }, call(id)], { step }, step * 2))
+    assert.equal(viewOf(state).graceStartedAt, 1002)
+    assert.equal(Boolean(viewOf(state).previous), i > 0)
+    state = progress.apply(state, resultEvent(id, { step }))
+  }
+  state = progress.apply(state, batchEvent([{ type: 'text', text: '稍等。' }], { step: 5 }, 10))
+  assert.equal(viewOf(state), null, 'a committed answer always clears progress')
 })
 
 test('cancellation settles only its own call and cannot reveal the strip as a failure', () => {

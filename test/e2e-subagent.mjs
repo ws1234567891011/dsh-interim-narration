@@ -171,6 +171,8 @@ for (const scenario of [
   { name: 'ack-only', announcePlan: true, opening: 'OK!', escalate: true, narrated: false },
   { name: 'filler-only', announcePlan: true, opening: 'OK, now the next part.', escalate: true, narrated: false },
   { name: 'emoji-and-transition', announcePlan: true, opening: '好的 👍，继续。', escalate: true, narrated: false },
+  { name: 'waiting-only', announcePlan: true, opening: '好的，稍等一下。', escalate: true, narrated: false, inspection: 'same' },
+  { name: 'update-after-wait', announcePlan: true, opening: 'One moment, please. Checking item 2.', escalate: false, narrated: true },
   { name: 'short-quiet', announcePlan: false, opening: '', escalate: false, narrated: false, inspection: 'next' },
   { name: 'mixed-quiet', announcePlan: false, opening: '', escalate: false, narrated: false, inspection: 'same' },
   { name: 'already-narrated', announcePlan: true, opening: 'Checking with a helper.', escalate: false, narrated: true },
