@@ -12,6 +12,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { pathToFileURL } from 'node:url'
 import { answerMatches, observeRun, summarise, totals } from './ab/metrics.mjs'
 import { progressProjection as progress, inspectStep } from '../lib/progress.js'
 import { waits, updates } from './wait-notes.mjs'
@@ -1538,14 +1539,67 @@ test('manual version checks coalesce, report bad metadata and can retry', async 
   } finally { globalThis.fetch = realFetch }
 })
 
-async function versionRequest(query, method = 'GET') {
+async function versionRequest(query, method = 'GET', handler = metaHandler) {
   const reply = {}
-  await metaHandler({ method, url: `${META_ROUTE}?${query}` }, {
+  await handler({ method, url: `${META_ROUTE}?${query}` }, {
     writeHead(code, headers) { reply.status = code; reply.headers = headers },
     end(bytes) { if (bytes) reply.body = JSON.parse(String(bytes)) },
   })
   return reply
 }
+
+test('a manual check detects replaced plugin files without confusing them with a new npm release', async () => {
+  // Load a real second copy, then change only its manifest. Neither the
+  // already-loaded module nor the checkout should acquire the new version.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'narration version-'))
+  const file = path.join(dir, 'package.json')
+  const manifest = (version, name = PLUGIN) => JSON.stringify({ type: 'module', name, version })
+  const realFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return { ok: true, json: async () => ({ name: PLUGIN, version: '8.0.0' }) }
+  }
+  try {
+    fs.cpSync(new URL('../lib/', import.meta.url), path.join(dir, 'lib'), { recursive: true })
+    fs.writeFileSync(file, manifest(VERSION))
+    const host = await import(pathToFileURL(path.join(dir, 'lib', 'core.js')))
+    const legacy = `refresh=1&clientVersion=${encodeURIComponent(VERSION)}`
+    const query = `${legacy}&checkFiles=1`
+    const call = (params = query, method) => versionRequest(params, method, host.metaHandler)
+    assert.equal((await call()).body.latest, '8.0.0')
+    assert.equal(calls, 1)
+    for (const fileVersion of ['8.0.0', '0.0.1', `${VERSION}+build.2`]) {
+      fs.writeFileSync(file, manifest(fileVersion))
+      const stale = await call()
+      assert.equal(stale.status, 200)
+      assert.equal(stale.headers['cache-control'], 'no-store')
+      assert.deepEqual(stale.body, { ok: true, version: VERSION, fileVersion, latest: null, error: null, checkedAt: null })
+      assert.equal((await call(query, 'HEAD')).body, undefined)
+    }
+    assert.deepEqual((await call('refresh=1&clientVersion=0.0.1&checkFiles=1')).body,
+      { ok: true, version: VERSION, latest: null, error: null, checkedAt: null })
+    assert.equal((await call('')).body.latest, '8.0.0', 'file drift must not overwrite npm metadata')
+    assert.equal(calls, 1, 'local mismatches do not query npm')
+    for (const params of [legacy, 'refresh=1&checkFiles=1', 'refresh=1']) {
+      assert.equal((await call(params)).body.latest, '8.0.0', 'old clients still get their expected payload')
+    }
+    assert.equal(calls, 4)
+    for (const content of [manifest(VERSION), manifest('7.0.0', 'other'), manifest('0.01.1'),
+      manifest('PRIVATE_FILE_DETAIL'), '{', manifest('7.0.0') + ' '.repeat(65536), null]) {
+      if (content === null) fs.unlinkSync(file)
+      else fs.writeFileSync(file, content)
+      const result = await call()
+      assert.equal(result.body.latest, '8.0.0', 'unverified files cannot trigger a restart notice')
+      assert.ok(!Object.hasOwn(result.body, 'fileVersion'))
+      assert.doesNotMatch(JSON.stringify(result.body), /PRIVATE_FILE_DETAIL|narration version-/)
+    }
+    assert.equal(calls, 11)
+  } finally {
+    globalThis.fetch = realFetch
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  }
+})
 
 test('a stale interface gets the host version without starting or waiting for a registry lookup', async () => {
   const realFetch = globalThis.fetch

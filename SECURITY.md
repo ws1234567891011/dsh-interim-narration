@@ -55,7 +55,10 @@ form. You can expect an initial reply within a few days.
   integrity metadata on the target module, ambiguous matches or mismatched backups are refused.
   Reverting also requires an exact backup. Neither opening the page nor checking status writes files.
 - Network: the version-check button sends the interface version to the DSH host. Since 1.4.4,
-  a host that receives a mismatched interface version answers locally. Otherwise it requests the
+  a host that receives a mismatched interface version answers locally. Since 1.10.5 the updated
+  button also asks the host to check its own package manifest (up to 64 KiB) for in-place updates.
+  A verified file mismatch returns only version information, not paths or file contents, and skips npm.
+  The check does not scan other installations. If no mismatch is detected, the host requests the
   fixed `dsh-interim-narration/latest` endpoint on `registry.npmjs.org` without forwarding the
   interface version, messages or settings. The host returns predefined errors, not raw exceptions.
   This check never installs software.

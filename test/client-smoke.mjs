@@ -379,6 +379,7 @@ for (const lang of ['zh', 'en']) {
       assert.equal(found.length, 1, `${lang}: missing ${key} needs one explanation in Basics`)
       const text = JSON.stringify(found[0].children)
       assert.ok(text.includes(t(key)))
+      assert.ok(text.includes(t('versionCheck')), 'the missing control must point to the version button by its label')
       assert.match(text, lang === 'zh' ? /30 秒.*刷新.*重启 DSH/ : /30.second.*refresh.*restart DSH/i)
       assert.equal(findNodes(found[0], n => ['button', 'input', 'select'].includes(n.type)).length, 0)
       for (const field of ['liveProgress', 'longWaitProgress']) {
@@ -789,6 +790,26 @@ chatScope.mutate = originalChatMutate
     assert.equal(render().button('save').disabled, false)
     render().field('language').onChange({ currentTarget: { value: 'zh' } })
     assert.equal(render().button('save').disabled, true, 'selecting the original language preserves the saved region tag')
+    // The draft can change while a check is in flight, or after it finishes.
+    const realFetch = globalThis.fetch
+    try {
+      for (const [details, diagnosis, next] of [
+        [{ version: '0.0.1' }, 'versionMismatch', 'versionRefresh'],
+        [{ fileVersion: '9.0.0' }, 'versionFilesNewer', 'versionRestart'],
+        [{ fileVersion: '0.0.1' }, 'versionFilesDiffer', 'versionReviewSource'],
+      ]) {
+        globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: true, version: moduleExports.__version, ...details }) })
+        const check = render().button('versionCheck').onClick()
+        render().field('style').onChange({ currentTarget: { value: 'verbose' } })
+        await check
+        const note = () => render().notices.find(text => text?.includes(diagnosis))
+        assert.ok(note()?.includes('progressReviewDraft') && !note().includes(next), diagnosis)
+        assert.equal(render().field('style').value, 'verbose')
+        render().button('discard').onClick()
+        assert.ok(note()?.includes(next) && !note().includes('progressReviewDraft'), diagnosis)
+        assert.equal(writes.length, 0)
+      }
+    } finally { globalThis.fetch = realFetch }
     render().field('style').onChange({ currentTarget: { value: 'concise' } })
     render().button('fixedEnglish').onClick()
     const en = render()
@@ -1341,6 +1362,25 @@ assert.equal(moduleExports.__versionInfo(null).kind, 'versionInvalid')
 assert.equal(moduleExports.__versionInfo({ ok: false }).kind, 'versionInvalid')
 assert.equal(moduleExports.__versionInfo({ ok: true, version: '1.3.1', error: 'offline' }, '1.3.1').kind, 'failed')
 
+{
+  const info = (fileVersion, extra) => moduleExports.__versionInfo({ ok: true, version: '1.10.4', fileVersion, ...extra }, '1.10.4')
+  for (const [file, kind] of [['1.10.5', 'versionFilesNewer'], ['1.11.0-rc.1', 'versionFilesNewer'],
+    ['1.9.9', 'versionFilesDiffer'], ['1.10.4-rc.1', 'versionFilesDiffer'], ['1.10.4+local', 'versionFilesDiffer']]) {
+    assert.deepEqual(info(file, { latest: '2.0.0', errorCode: 'network' }), { kind, version: '1.10.4', fileVersion: file })
+  }
+  assert.equal(info('1.10.5', { version: '1.10.3' }).kind, 'versionMismatch')
+  for (const file of [undefined, null, 'PRIVATE_FILE_DETAIL', '1.10.4', '1.02.1']) {
+    assert.deepEqual(info(file, { latest: '2.0.0' }), { kind: 'versionUpdate', version: '2.0.0' })
+  }
+  for (const lang of ['zh', 'en']) {
+    for (const key of ['versionFilesNewer', 'versionFilesDiffer']) {
+      assert.match(messages[lang][key], /\{fileVersion\}/)
+      assert.match(messages[lang][key], /\{version\}/)
+    }
+    for (const key of ['versionRefresh', 'versionRestart', 'versionReviewSource']) assert.ok(messages[lang][key])
+  }
+}
+
 // Neither half may accept a registry string that the other half rejects.
 {
   const original = globalThis.fetch
@@ -1372,7 +1412,7 @@ assert.equal(moduleExports.__versionInfo({ ok: true, version: '1.3.1', error: 'o
     }
     await Promise.all([versionButton.props.onClick(), versionButton.props.onClick()])
     assert.equal(localCalls.length, 1, 'rapid clicks share one request')
-    assert.equal(localCalls[0].url, `/dsh-interim-narration/meta?refresh=1&clientVersion=${encodeURIComponent(moduleExports.__version)}`)
+    assert.equal(localCalls[0].url, `/dsh-interim-narration/meta?refresh=1&clientVersion=${encodeURIComponent(moduleExports.__version)}&checkFiles=1`)
     assert.ok(localCalls[0].init.signal instanceof AbortSignal)
     await versionButton.props.onClick()
     assert.equal(localCalls.length, 2, 'a completed lookup can be refreshed')

@@ -1,7 +1,7 @@
 // Copied next to the disposable node_modules, outside the source package:
 // bare names must resolve through the published exports, not self-references.
 import assert from 'node:assert/strict'
-import { readFileSync, realpathSync } from 'node:fs'
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
@@ -46,3 +46,44 @@ const client = entries[0].factory(id => {
 })
 assert.equal(typeof client.apply, 'function')
 assert.equal(client.__version, manifest.version)
+
+// Both halves are now loaded from the disposable unpacked archive. Exercise
+// the actual version-check protocol after an in-place update, with npm offline.
+let route
+const ctx = {
+  effect: install => install(),
+  systemPrompt: { section() {} },
+  inject(services, install) { if (services.includes('webServer')) install(this) },
+  webServer: { register(spec) { if (spec.path === host.META_ROUTE) route = spec } },
+}
+host.apply(ctx, config.value)
+assert.equal(route.auth, 'required')
+const file = join(dir, 'package.json')
+const original = readFileSync(file)
+const realFetch = globalThis.fetch
+let network = 0
+try {
+  globalThis.fetch = async () => { network++; throw new Error('offline') }
+  const events = []
+  const check = client.__createVersionCheck(result => events.push(result), async url => {
+    let response
+    await route.handler({ method: 'GET', url }, {
+      writeHead(status) { assert.equal(status, 200) },
+      end(bytes) { response = { ok: true, json: async () => JSON.parse(bytes) } },
+    })
+    return response
+  })
+  const fileVersion = `${Number(manifest.version.split('.')[0]) + 1}.0.0`
+  writeFileSync(file, JSON.stringify({ ...manifest, version: fileVersion }))
+  await check.run()
+  assert.deepEqual(events.at(-1), { kind: 'versionFilesNewer', version: host.VERSION, fileVersion })
+  assert.equal(network, 0, 'no registry lookup for different local files')
+  writeFileSync(file, original)
+  await check.run()
+  assert.equal(network, 1, 'check the current manifest again on a manual retry')
+  assert.equal(events.at(-1).kind, 'failed')
+  check.close()
+} finally {
+  globalThis.fetch = realFetch
+  writeFileSync(file, original)
+}

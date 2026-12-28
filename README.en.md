@@ -127,11 +127,14 @@ Narration needs no extra model call. Opening settings does not query npm. The op
 
 ## Which version am I running?
 
-Select **Check npm** at the bottom of Settings → Interim narration. The number on this page identifies the plugin interface, not DSH itself.
+Select **Check versions** (formerly **Check npm**) at the bottom of Settings → Interim narration. The number on this page identifies the plugin interface, not DSH itself. Review unsaved edits before refreshing or restarting.
 
 - **Different plugin versions on the page and host:** refresh the page. Restart DSH if they still differ. Updated clients and hosts can report this mismatch without waiting for npm.
-- **Matching versions:** the device running DSH checks npm. The marketplace catalog can lag behind. If a newer version is available, check whether you installed from npm or a local directory in Plugins. This check never installs an update.
+- **Newer plugin files than the running version:** save your work and restart DSH rather than installing again. For older files or a build-only difference, check the installation source first. Local mismatches skip npm.
+- **No local mismatch detected:** the device running DSH checks npm. The marketplace catalog can lag behind. If a newer version is available, check whether you installed from npm or a local directory in Plugins. This check never installs an update.
 - **Check failed:** wait a few minutes if npm is limiting requests or reports a service error. If npm is unreachable, check the connection on the device running DSH. Late responses from a closed page won't replace a newer result.
+
+The file check requires both halves to be running 1.10.5 or later. It checks the package version in the loaded module's directory, not other copies. It detects in-place updates but may miss a directory switch, a same-version change or an unreadable manifest.
 
 ## Cache impact
 
