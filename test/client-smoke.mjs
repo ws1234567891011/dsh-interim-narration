@@ -258,6 +258,13 @@ for (const surface of [container, mainPage, sectionNode.type(sectionNode.props)]
 }
 
 const tree = JSON.stringify(container)
+assert.ok(tree.includes('enabledHint'), 'the main switch must explain that written progress depends on the model')
+for (const lang of ['zh', 'en']) {
+  const zh = lang === 'zh'
+  assert.match(messages[lang].enabledHint, zh ? /正文.*模型/ : /text.*model/i)
+  assert.match(messages[lang].introPrompt, zh ? /预览.*草稿/ : /preview.*draft/i)
+  assert.match(messages[lang].visibilityFolded, zh ? /展开.*已有.*不会/ : /expand.*existing.*cannot/i)
+}
 assert.ok(tree.includes('liveProgressHint'), 'the fallback should be discoverable in Basics')
 assert.ok(tree.includes('visibilityTitle') || tree.includes('sectionDisplay'), 'page must render the display block')
 assert.ok(tree.includes('tabBasic'), 'page must group the basics')
@@ -489,7 +496,7 @@ assert.equal(chatSelects[0].props.value, 'standard', 'transcriptView select must
     const selects = findNodes(block, node => node.type === 'select')
     const summary = findNodes(block, node => typeof node.children?.[0] === 'string' &&
       node.children[0].startsWith('interimNarration.visibilityCurrent:'))[0]?.children[0]
-    return { selects, summary }
+    return { selects, summary, foldedHint: JSON.stringify(block).includes('visibilityFolded') }
   }
   try {
     for (const desktop of [true, false]) {
@@ -505,8 +512,16 @@ assert.equal(chatSelects[0].props.value, 'standard', 'transcriptView select must
       const readOnly = display({ value: {}, writable: false }, desktop)
       assert.equal(readOnly.selects[0].props.value, expected)
       assert.ok(readOnly.selects.every(n => n.props.disabled))
+      const fold = { transcriptView: 'standard', collapseTiming: 'completion', foldedReplies: 'final' }
+      for (const [overrides, show] of [[{}, true], [{ transcriptView: 'detailed' }, true],
+        [{ transcriptView: 'compact' }, true], [{ transcriptView: 'verbose' }, false],
+        [{ collapseTiming: 'next-input' }, false], [{ foldedReplies: 'all' }, false]]) {
+        const value = Object.freeze({ ...fold, ...overrides })
+        assert.equal(display({ value }, desktop).foldedHint, show, `fold advice: ${JSON.stringify(value)}`)
+      }
       for (const status of ['loading', 'unavailable']) {
-        const pending = display({ status, value: {} }, desktop)
+        const pending = display({ status, value: fold }, desktop)
+        assert.equal(pending.foldedHint, false)
         assert.equal(pending.summary, undefined, 'an unavailable mirror has no current values')
         assert.ok(pending.selects.every(n => n.props.disabled && n.props.value === '' &&
           n.children.some(o => o.props.value === '' && o.props.disabled)))
@@ -1213,7 +1228,7 @@ assert.ok(
     const old = settings()
     assert.deepEqual(old.selects.map(n => n.props.value), ['standard', 'completion'])
     assert.match(old.text, /visibilityStepsOnly/)
-    assert.doesNotMatch(old.text, /foldedReplies|repliesAll|repliesFinal|presetCollapseHint|presetExpandHint/)
+    assert.doesNotMatch(old.text, /foldedReplies|repliesAll|repliesFinal|presetCollapseHint|presetExpandHint|visibilityFolded/)
     const menu = await displayMenu()
     assert.deepEqual(menu.map(n => n.label), ['interimNarration.commandDisplaySteps', 'interimNarration.commandDisplayVisible'])
     assert.equal(menu[0].active, true)

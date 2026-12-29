@@ -13,6 +13,7 @@ import { findCli, isolatedEnv, removeDir, runCli } from './e2e-cli.mjs'
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const PROFILE_PREFIX = 'e2e-subagent'
+const reasoningMarker = 'SYNTHETIC_REASONING_PROBE_74BC'
 
 function sseChunk(object) {
   return `data: ${JSON.stringify(object)}\n\n`
@@ -42,6 +43,13 @@ function isTask(body, task) {
     message.role === 'user' && JSON.stringify(message.content)?.includes(task)))
 }
 
+// Check public Completions content only, never provider replay metadata or
+// reasoning_content. A correct adapter can replay reasoning separately.
+function includesText({ content }, marker) {
+  return typeof content === 'string' ? content.includes(marker)
+    : Array.isArray(content) && content.some(part => part.type === 'text' && part.text?.includes(marker))
+}
+
 // Check the original request at the boundary, then discard all message text,
 // tool arguments and results. Even trace mode only gets assertion facts.
 function requestFacts(body, parentTask, opening) {
@@ -61,12 +69,13 @@ function requestFacts(body, parentTask, opening) {
     finalGuidance: system.includes('不再重复过程'),
     toolReturned: body.messages.some(m => m.role === 'tool' && m.tool_call_id === 'call_probe_1'),
     inspectionReturned: body.messages.some(m => m.role === 'tool' && m.tool_call_id === 'call_probe_2'),
-    openingSent: body.messages.some(m => m.role === 'assistant' && JSON.stringify(m.content)?.includes(opening)),
+    openingSent: Boolean(opening) && body.messages.some(m => m.role === 'assistant' && includesText(m, opening)),
+    exposedReasoning: body.messages.some(m => m.role !== 'tool' && includesText(m, reasoningMarker)),
   }
 }
 
 /** Start an OpenAI-compatible mock that lets the parent call the subagent tool. */
-async function startMock(parentTask, { opening, inspection }) {
+async function startMock(parentTask, { opening, inspection, reasoning }) {
   const requests = []
   const delegate = {
     id: 'call_probe_1', function: { name: 'subagent', arguments: JSON.stringify({ description: 'probe child', prompt: childTask }) },
@@ -107,15 +116,14 @@ async function startMock(parentTask, { opening, inspection }) {
     const batch = parent && batches[parentRequests - 1]
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
     if (batch) {
-      const note = parentRequests === 1 ? opening : ''
-      if (note) {
-        res.write(sseChunk({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: note }, finish_reason: null }] }))
-      }
+      const deltas = []
+      if (parentRequests === 1 && reasoning) deltas.push({ reasoning_content: reasoningMarker })
+      if (parentRequests === 1 && opening) deltas.push({ content: opening })
       for (const [index, call] of batch.entries()) {
-        const delta = {
-          ...(!note && index === 0 && { role: 'assistant' }),
-          tool_calls: [{ index, type: 'function', ...call }],
-        }
+        deltas.push({ tool_calls: [{ index, type: 'function', ...call }] })
+      }
+      deltas[0].role = 'assistant'
+      for (const delta of deltas) {
         res.write(sseChunk({ ...base, choices: [{ index: 0, delta, finish_reason: null }] }))
       }
       res.write(sseChunk({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }))
@@ -144,13 +152,16 @@ function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
 
-function assertProgress(reportFile, { narrated, inspection }) {
+function assertProgress(reportFile, { narrated, inspection, reasoning, opening }) {
   assert(fs.existsSync(reportFile), 'the projection probe never observed a parent event')
   const phases = fs.readFileSync(reportFile, 'utf8').trim().split('\n')
   const note = narrated ? 'narrated' : 'quiet'
+  // Verify host block order even on Completions, where replay can put text
+  // and calls into different fields of the same JSON object, losing order.
+  const blocks = `:${opening ? 'before' : 'none'}${reasoning ? ':reasoning' : ''}`
   const partial = inspection === 'same' ? ` partial:${note}` : ''
-  const next = inspection === 'next' ? ' batch:quiet result:quiet' : ''
-  const batches = `batch:${note}${partial} result:${note}${next}`
+  const next = inspection === 'next' ? ' batch:quiet:none result:quiet' : ''
+  const batches = `batch:${note}${blocks}${partial} result:${note}${next}`
   // A later child-completion notification can cause another text-only answer.
   // Require all tool batches in the first turn, and explicit clearing thereafter.
   const timeline = new RegExp(`^start ${batches} final( final)* end( start final( final)* end)*$`)
@@ -167,6 +178,8 @@ if (!cli) {
 // Run the same real delegation with different narration conditions. A
 // positive-only test cannot detect a reminder that fires on every tool call.
 for (const scenario of [
+  { name: 'reasoning-only', announcePlan: true, reasoning: true, opening: '', escalate: true, narrated: false },
+  { name: 'reasoning-and-text', announcePlan: true, reasoning: true, opening: 'Checking with a helper.', escalate: false, narrated: true },
   { name: 'missed-opening', announcePlan: true, opening: '', escalate: true, narrated: false },
   { name: 'ack-only', announcePlan: true, opening: 'OK!', escalate: true, narrated: false },
   { name: 'filler-only', announcePlan: true, opening: 'OK, now the next part.', escalate: true, narrated: false },
@@ -265,6 +278,7 @@ for (const scenario of [
     }
     assert(childRequests.length >= 1, 'the mock never received a child (subagent) chat request')
     assert(parentRequests.length >= 2, 'the parent request never continued after the tool call')
+    assert(!mock.requests.some(entry => entry.exposedReasoning), 'synthetic reasoning leaked into public request text')
     for (const entry of childRequests) {
       assert(!entry.hasContract, 'subagent request still carries the narration contract')
       assert(!entry.hasWarning, 'subagent request still carries the escalation')
@@ -292,6 +306,7 @@ for (const scenario of [
     assert(fs.existsSync(logFile), 'debug log was not written')
     const logText = fs.readFileSync(logFile, 'utf8')
     assert(/mounted order=\d+.*subagents=skip/.test(logText), 'debug log does not show subagents=skip')
+    assert(!logText.includes(reasoningMarker), 'synthetic reasoning leaked into the debug log')
 
     const projection = scenario.inspection === 'same' ? 'delegate+inspect:0→1→2'
       : scenario.inspection === 'next' ? 'delegate:0→1→inspect:0→1' : 'delegate:0→1'

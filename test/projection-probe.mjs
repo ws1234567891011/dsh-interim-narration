@@ -72,7 +72,14 @@ export function apply(ctx, { reportFile }) {
         calls: expected, pending: new Set(expected.map(tool => tool.id)), turn, step: data.step, turnTotal,
         startedAt: time, firstTime: Math.min(batch?.firstTime ?? time, time),
       }
-      return checkBatch(view, batch)
+      // Prove the adapter committed reasoning on this tool message without
+      // reading its payload. A silently dropped delta must not pass as quiet.
+      const phase = checkBatch(view, batch)
+      const content = data.message.content
+      const firstText = content.findIndex(block => block.type === 'text' && block.text.trim())
+      const firstCall = content.findIndex(block => block.type === 'tool-call')
+      const order = firstText < 0 ? 'none' : firstText < firstCall ? 'before' : 'after'
+      return `${phase}:${order}${content.some(block => block.type === 'reasoning') ? ':reasoning' : ''}`
     }
     if (!batch || data.step !== batch.step || data.message.isError || data.error ||
         !batch.pending.delete(data.message.toolCallId)) return 'unexpected tool result'

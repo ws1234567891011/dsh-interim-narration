@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dsh: ['0.3.0-rc.4', '0.4.0-rc.1']
+        dsh: ['0.3.0-rc.4', '0.4.0-rc.1', '0.4.0-rc.2']
     env:
       DSH_E2E_REQUIRED: '1'
       DSH_TEST_VERSION: ${{ matrix.dsh }}

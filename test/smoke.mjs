@@ -148,7 +148,7 @@ test('registers the main section and a reminder with the documented defaults', (
   assert.match(text, /不要写进思考/)
   assert.match(text, /最终回答/)
   // 0.3.1: the turn must open with the model's understanding and plan.
-  assert.match(text, /调用任何工具之前/)
+  assert.match(text, /本轮第一次调用工具前/)
   assert.match(text, /第一步是什么/)
   // The contract must also forbid silent tool chains outright.
   assert.match(text, /硬性要求/)
@@ -243,7 +243,7 @@ test('reportBlockers and ackSteering can be turned off', () => {
 
 test('announcePlan opens the turn with understanding and plan', () => {
   const text = render({})
-  assert.match(text, /调用任何工具之前，先用 1–2 句正文开场/)
+  assert.match(text, /本轮第一次调用工具前，先用 1–2 句正文开场/)
   assert.match(text, /不要只复述用户的话/)
   assert.match(text, /第一步是什么/)
 })
@@ -253,12 +253,12 @@ test('the opening survives the simple-task shortcut', () => {
   // waive the middle notes.
   const text = render({ minToolCalls: 10 })
   assert.match(text, /不超过 10 次工具调用.*省略中间叙述，但开场仍要保留/)
-  assert.match(text, /调用任何工具之前，先用 1–2 句正文开场/)
+  assert.match(text, /本轮第一次调用工具前，先用 1–2 句正文开场/)
 })
 
 test('announcePlan: false drops only the opening lines', () => {
   const off = render({ announcePlan: false })
-  assert.doesNotMatch(off, /调用任何工具之前，先用 1–2 句正文开场/)
+  assert.doesNotMatch(off, /本轮第一次调用工具前|调用任何工具之前|正文开场/)
   assert.doesNotMatch(off, /不要只复述用户的话/)
   // Without the opening, the simple-task shortcut goes back to "no narration".
   assert.match(off, /直接给最终回答，不必叙述/)
@@ -318,9 +318,27 @@ test('both languages and both contracts respect direct answers, a one-sentence c
       assert.match(text, /最终回答.*不再重复|最终回答.*再说一遍|final answer.*(?:never restate|does not repeat)/i)
       assert.match(reminder, /1 句正文交代|one sentence of plain text/)
       assert.match(reminder, /只剩最终回答时跳过|ready to answer/)
-      assert.equal(/调用任何工具之前|before the first tool call/i.test(text), announcePlan)
+      assert.equal(/本轮第一次调用工具前|before the first tool call/i.test(text), announcePlan)
       assert.equal(/调用第一个工具之前|before the first tool call/i.test(reminder), announcePlan)
     }
+  }
+})
+
+test('the main instructions and every reminder ask for public prose in the same response as the tools', () => {
+  for (const language of ['zh', 'en']) for (const contract of ['full', 'compact']) {
+    const zh = language === 'zh'
+    const policy = resolveConfig({ language, contract, liveProgress: false })
+    const prompt = buildSectionText(policy)
+    assert.match(prompt, zh ? /同一次回复.*先.*正文.*再.*工具/ : /same response.*text.*then.*tool/i)
+    assert.match(prompt, zh ? /不.*工具参数/ : /not.*tool arguments/i)
+    assert.match(prompt, zh ? /不要.*标签/ : /no.*labels/i)
+    for (const silentSteps of [0, 1, 4]) {
+      const reminder = buildReminderText(policy, { silentSteps })
+      assert.match(reminder, zh ? /先发.*正文.*再调用工具/ : /send.*text.*then call.*tool/i)
+      if (silentSteps === 1) assert.match(reminder, zh ? /结果、阻碍或下一步/ : /result, blocker or next step/i)
+      assert.doesNotMatch(reminder, /<\/?(?:think|commentary)>|\b(?:reasoning_content|tool_calls)\b/)
+    }
+    assert.deepEqual(buildPreview(policy), buildPreview(resolveConfig({ language, contract, liveProgress: true })))
   }
 })
 
@@ -1693,6 +1711,33 @@ test('benchmark scores the exact answer and never infers missing token usage', (
   assert.equal(totals([]).total, null)
 })
 
+test('public note metrics separate missing prose, filler, late notes and timely updates without inspecting reasoning', () => {
+  const probe = observeRun()
+  const text = text => ({ type: 'text', text })
+  const hidden = { type: 'reasoning', get text() { throw new Error('must not read private text') } }
+  const tool = { type: 'tool-call', get arguments() { throw new Error('must not read tool inputs') } }
+  probe.commit([hidden, tool, tool])
+  probe.commit([tool, text('已找到两处。')])
+  probe.commit([text('我还在处理中，请您稍候。'), hidden, tool])
+  probe.commit([hidden, text('已定位差异，下一步复核。'), tool, text('另一条说明。')])
+  probe.commit([text('最终回答')])
+  const result = probe.snapshot()
+  assert.equal(result.opening, false)
+  assert.equal(result.batches, 4)
+  assert.equal(result.noPublicText, 1)
+  assert.equal(result.fillerOnly, 1)
+  assert.equal(result.lateOnly, 1)
+  assert.equal(result.notes, 1)
+  assert.equal(result.silent, result.noPublicText + result.fillerOnly + result.lateOnly)
+  assert.doesNotMatch(JSON.stringify(result), /已找到|已定位|最终回答/)
+  const report = summarise([{ ...result, requiredCalls: 5 }])
+  assert.deepEqual(report.beforeTools, [1, 4])
+  assert.deepEqual(report.betweenBatches, [1, 3])
+  assert.equal(report.noPublicText, 1)
+  assert.equal(report.fillerOnly, 1)
+  assert.equal(report.lateOnly, 1)
+})
+
 test('independent observer excludes filler and final answers and uses fixed task denominators', () => {
   const tool = { type: 'tool-call' }
   const text = text => ({ type: 'text', text })
@@ -2029,6 +2074,40 @@ test('a model retry keeps completed silent work visible until text or an explici
   assert.equal(viewOf(progress.apply(retry, batchEvent([{ type: 'text', text: '结果如下。' }], { step: 2 }))), null)
   assert.equal(viewOf(progress.apply(retry, progressEvent('turn/end'))), null)
   assert.equal(viewOf(progress.apply(batch, attempt)), null, 'never keep stale pending work')
+})
+
+test('a reasoning-only step keeps the last settled batch until an actual reply or turn end', () => {
+  const hidden = { type: 'reasoning', get text() { throw new Error('reasoning must not be read') } }
+  const pending = progress.apply(startProgress(), batchEvent([hidden, call('a')]))
+  const silent = batchEvent([hidden], { step: 2 })
+  assert.equal(viewOf(progress.apply(pending, silent)), null, 'never carry pending calls into another step')
+  assert.equal(viewOf(progress.apply(startProgress(), silent)), null, 'no invented activity before the first tool')
+  for (const failed of [0, 1]) {
+    const settled = progress.apply(pending, resultEvent('a', failed ? { error: { code: 'FAILED' } } : {}))
+    const intermediate = progress.apply(settled, silent)
+    assert.equal(viewOf(intermediate), viewOf(settled), 'no new view, announcement or clock for a private-only step')
+    assert.equal(intermediate.step, 2, 'advance the replay cursor independently of the displayed batch')
+    assert.equal(viewOf(intermediate).step, 1)
+    assert.throws(() => progress.stateSchema.parse({ ...intermediate, step: 0 }))
+    const restored = progress.stateSchema.parse(JSON.parse(JSON.stringify(intermediate)))
+    for (const stale of [silent, batchEvent([call('late')], { step: 2 }), resultEvent('a'),
+      progressEvent('step/end', { step: 2 }), progressEvent('assistant/attempt', { step: 3 })]) {
+      assert.equal(progress.apply(restored, stale), restored)
+    }
+    const quiet = progress.apply(restored, batchEvent([hidden, { type: 'text', text: '  ' }], { step: 3 }))
+    assert.equal(viewOf(quiet), viewOf(restored))
+    const next = viewOf(progress.apply(quiet, batchEvent([hidden, call('b', 'grep')], { step: 4 }, 800)))
+    assert.equal(next.graceStartedAt, failed ? null : 1000)
+    assert.equal(next.startedAt, 1800)
+    assert.deepEqual(next.previous, { categories: ['read'], total: 1, failed, cancelled: 0 })
+    assert.equal(next.turnTotal, 2)
+    for (const end of [batchEvent([hidden, { type: 'text', text: 'OK' }], { step: 4 }),
+      batchEvent([hidden, { type: 'image' }], { step: 4 }), batchEvent([hidden], { step: 4, interrupted: true }),
+      progressEvent('turn/end'), progressEvent('turn/start', { turn: 2 })]) {
+      assert.equal(viewOf(progress.apply(quiet, end)), null)
+    }
+  }
+  assert.ok(progress.stateVersion > 10, 'old checkpoints would forget the last settled batch')
 })
 
 test('progress stays private, validates checkpoints, and can resume mid-batch', () => {

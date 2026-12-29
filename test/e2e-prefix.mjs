@@ -20,7 +20,7 @@ const scenarios = [
       [5, '前四批都已返回代理列表，接下来核对各批的代理数量。'],
       [6, '**One moment**, please.'],
       [7, '我正在\n处理。'], // Soft wraps must not interrupt the three silent batches.
-      [8, '正在处理中，请稍候。'],
+      [8, '我还在处理中，请您稍候。'],
       [9, '已核对八批代理数量，接下来检查最后五批的状态。'], // No fourth update after another recovery.
     ]),
   },
@@ -43,6 +43,46 @@ function tailWithoutBreakpoint(message) {
   if (last?.cache_control?.type !== 'ephemeral') return undefined
   const { cache_control, ...block } = last
   return digest({ ...message, content: [...content.slice(0, -1), block] })
+}
+
+// Capture order, not just the presence of a note before a *result*. Responses
+// and Messages preserve item order. Completions replays content and calls as
+// sibling fields; projection-probe checks the actual committed order there.
+function assistantMarkers(m, api, step, note) {
+  const markers = []
+  function prose(value) {
+    if (typeof value === 'string' && value.trim()) markers.push(value === note ? `note:${step}` : 'unexpected text')
+  }
+  function call(id) { markers.push(id === callId(step) ? `call:${step}` : 'unexpected call') }
+  if (api === 'openai-responses' && m.type === 'function_call') call(m.call_id)
+  if (m.role !== 'assistant') return markers
+  if (api === 'openai-responses') {
+    if (m.type === 'message' && m.phase === 'commentary') {
+      for (const part of m.content) if (part.type === 'output_text') prose(part.text)
+    }
+  } else {
+    if (typeof m.content === 'string') prose(m.content)
+    else for (const part of m.content ?? []) {
+      if (part.type === 'text') prose(part.text)
+      if (part.type === 'tool_use') call(part.id)
+    }
+    for (const item of m.tool_calls ?? []) call(item.id)
+  }
+  return markers
+}
+
+// Swapping a call and its note used to pass because both preceded the result.
+{
+  const note = 'Public progress.'
+  const message = { type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: note }] }
+  const call = { type: 'function_call', call_id: callId(1) }
+  const trace = items => items.flatMap(item => assistantMarkers(item, 'openai-responses', 1, note))
+  assert.deepEqual(trace([message, call]), ['note:1', 'call:1'])
+  assert.deepEqual(trace([call, message]), ['call:1', 'note:1'])
+  assert.deepEqual(trace([{ ...message, phase: 'final_answer' }, call]), ['call:1'])
+  assert.deepEqual(trace([{ type: 'reasoning', get content() { throw new Error('not public') } }, call]), ['call:1'])
+  const reversed = { role: 'assistant', content: [{ type: 'tool_use', id: callId(1) }, { type: 'text', text: note }] }
+  assert.deepEqual(assistantMarkers(reversed, 'anthropic-messages', 1, note), ['call:1', 'note:1'])
 }
 
 // Only retain digests, counts and positions from the mock boundary. The title
@@ -80,10 +120,8 @@ function inspectRequest(body, api, task, notes) {
     const instruction = m.role === 'system' || m.role === 'developer' ||
       (m.role === 'user' && text(m).includes('<system-reminder>'))
     if (instruction) inspectInstruction(text(m), i, m.role)
-    // Only count assistant text in its own batch, before its tool result.
     const step = returned.length + 1
-    const note = notes.get(step)
-    if (m.role === 'assistant' && note && text(m).includes(note)) delivered.push(step)
+    delivered.push(...assistantMarkers(m, api, step, notes.get(step)))
     if (messagesApi && m.role === 'user' && Array.isArray(m.content)) {
       for (const part of m.content) {
         if (part.type === 'tool_result' && part.tool_use_id?.startsWith('call_prefix_')) returned.push(part.tool_use_id)
@@ -100,6 +138,7 @@ function inspectRequest(body, api, task, notes) {
     mockModel: body.model === 'mock-model',
     prefix: digest([body.instructions, body.system, body.tools]),
     sections: header.includes('## 过程叙述（') && header.includes(reminderTitle),
+    publicFirst: header.includes('同一次回复') && header.includes('再调用工具'),
   }
 }
 
@@ -109,8 +148,12 @@ function completionsStream(res, step, invoke, content) {
     choices: [{ index: 0, delta, finish_reason }],
   })}\n\n`)
   const tool_calls = [{ index: 0, type: 'function', id: callId(step), function: { name: tool, arguments: '{}' } }]
-  if (content) send({ role: 'assistant', content }, null)
-  if (invoke) send(content ? { tool_calls } : { role: 'assistant', tool_calls }, null)
+  // Some gateways deliver the first public text and call in the same delta.
+  if (invoke && content && step === 5) send({ role: 'assistant', content, tool_calls }, null)
+  else {
+    if (content) send({ role: 'assistant', content }, null)
+    if (invoke) send(content ? { tool_calls } : { role: 'assistant', tool_calls }, null)
+  }
   send({}, invoke ? 'tool_calls' : 'stop')
   res.end('data: [DONE]\n\n')
 }
@@ -121,7 +164,8 @@ function responsesStream(res, step, invoke, content) {
   const response = { id: `resp_${step}`, object: 'response', model: 'mock-model', created_at: 1 }
   send('response.created', { response: { ...response, status: 'in_progress', output: [] } })
   const output = []
-  if (content) output.push({ type: 'message', id: `msg_${step}`, role: 'assistant', content: [] })
+  if (content) output.push({ type: 'message', id: `msg_${step}`, role: 'assistant',
+    phase: invoke ? 'commentary' : 'final_answer', content: [] })
   if (invoke) output.push({ type: 'function_call', id: `fc_${step}`, call_id: callId(step), name: tool, arguments: '' })
   for (const [output_index, item] of output.entries()) {
     const where = { output_index, item_id: item.id }
@@ -229,9 +273,13 @@ async function run(cli, { api, endpoint, stream, incremental }, enforce, scenari
     for (const [index, current] of facts.entries()) {
       assert.ok(current.mockModel, `${label}: unexpected model at request ${index + 1}`)
       assert.ok(current.sections, `${label}: missing initial plugin sections`)
+      assert.ok(current.publicFirst, `${label}: missing public-text-first instruction`)
       assert.deepEqual(current.returned, Array.from({ length: index }, (_, i) => callId(i + 1)), `${label}: missing tool round trip`)
-      assert.deepEqual(current.delivered, [...notes.keys()].filter(step => step <= index),
-        `${label}: missing or misplaced assistant text at request ${index + 1}`)
+      const expectedOrder = current.returned.flatMap((_, i) => {
+        const step = i + 1
+        return notes.has(step) ? [`note:${step}`, `call:${step}`] : [`call:${step}`]
+      })
+      assert.deepEqual(current.delivered, expectedOrder, `${label}: wrong public text/call order at request ${index + 1}`)
       const previous = facts[index - 1]
       if (previous) {
         const last = previous.parts.length - 1

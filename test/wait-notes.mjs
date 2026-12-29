@@ -3,6 +3,8 @@
 export const waits = [
   '稍等。', '明白，稍等一下。', '好的，稍等下。', '请稍等片刻。', '稍候片刻。', '请稍等一会儿。',
   '我来处理。', '我会继续。', '我会继续处理。', '正在处理中，请稍候。', '我正在处理中。',
+  '我还在处理中，请稍候。', '正在处理，请您稍候。', '请您稍等一下。', '我还在处理中请您稍等片刻。',
+  '我还在**处理**中。', '请您稍\n等一会儿。', '好的，正在处理中，请您稍候片刻。',
   '正在处理请稍等一下。', '我正在处理稍等。', '正在处理\n请稍候。', '好的 👍，请稍等一下。',
   '正在处理 请稍等一下。', '请 稍 等。', '明白 👍 正在处理 稍等一下。', '请稍候，我还在处理。', '正在进行中。',
   'One moment, please.', 'Just a moment.', 'Just a moment please.', 'OK. On it.',
@@ -27,6 +29,7 @@ export const waits = [
 
 export const updates = [
   '稍等一下，已核对 3 份。', '正在处理中，2 条超时。', '请稍等 5 秒。', '我来处理退款。', '我会继续检查日志。',
+  '我还在处理中，2 条超时。', '请您稍等 5 秒。', '请您核对金额。', '正在处理，请您确认第 2 条。',
   '已恢复。请稍候。', '否', '42', '0', 'No.', 'I.', 'One.', 'Please.', 'OnIt.', 'OneMoment.',
   'Still working on item 2.', 'I’m still working on it. Found 2 errors.', 'I’ll continue with invoice 2.',
   'One moment, please check the logs.', 'Please hold on to these files.', 'One moment left.',

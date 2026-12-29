@@ -18,7 +18,9 @@ Three of them are scans — the text will need manual checking, so I'm setting t
   [edited a file]
 ```
 
-Those paragraphs are progress notes for you, not the model's private reasoning.
+These are notes written for you. **Look for ordinary assistant text before a tool call with the Think row collapsed.** Tool names, counters and the final answer do not count.
+
+Prefer text only? In **Settings → Interim narration → Basics**, leave narration enabled, turn off **Show tool progress** and save. This does not change chat folding or add model requests.
 
 **What if the assistant just calls tools without saying anything?** Since 1.4.0 a temporary strip above the input can show, for example:
 
@@ -115,9 +117,15 @@ The Display tab and `/narration` offer the same two presets. When DSH supports *
 ## Why can't I see it sometimes?
 
 1. **The chat folded it.** Compact and Standard collapse finished turns into "done, took 3m · 9 tool calls". Click that row, or use the button above.
-2. **The model didn't write a note.** Check the opening, reminder and escalation switches under Prompt. Using a stable prompt preset turns off escalation; you can turn it back on separately. Instructions cannot force a model to narrate. Tool activity above the input works independently and starts only after DSH records a tool batch.
+2. **Only Think and tool calls appear.** Check the opening, reminder and escalation switches under Prompt. A stable prompt preset turns off escalation; you can turn it back on separately. The preview shows your draft, not a guarantee of what the model will send. Expanding work steps cannot recover text that never arrived. The plugin does not read or republish reasoning content.
 3. **There is no strip.** Direct answers and skipped subagents do not show one. Check “Enable interim narration” and “Show tool progress” under Basics and save. Silent batches appear after about half a second, immediately on error. Batches with a note require the separate 30-second option. The short-task setting only affects written notes.
 4. **A progress switch is missing.** Under Basics, a disabled switch may need its parent turned on first. If the running plugin doesn't offer an option, a note appears in its place. You can still set ordinary tool progress if only the 30-second option is missing. After an update, review any unsaved edits before refreshing. Restart DSH if the switch is still missing.
+
+### How can I check whether GPT sends progress notes?
+
+Start a fresh chat and ask for separate read-only checks. For example: “Read the package manifest, then the lockfile and finally the changelog. Before each check, tell me in one sentence what you’re checking. Do the versions agree?” Look for assistant prose before the first call and between checks. If the task has finished, expand the completed work steps but leave Think collapsed.
+
+If the same task behaves differently across connections, check whether the service preserves assistant text before tool calls. Chat Completions can return content and tool calls in a single response. Responses can send a message with `phase: commentary` before a call. Neither guarantees notes. Chat alone cannot distinguish a model that omitted text from an intermediary that dropped it. The plugin never switches APIs for you.
 
 ## What it actually changes
 
@@ -196,7 +204,7 @@ npm run test:e2e:subagent  # parent calls subagent; the child must not narrate
 npm run test:e2e:prefix    # compare continuous silence and recovery on three APIs
 ```
 
-Local end-to-end tests skip if no DSH launcher is available. CI tests DSH 0.3.0-rc.4 and 0.4.0-rc.1 separately with `DSH_E2E_REQUIRED=1`, so a missing launcher fails the job. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+Local end-to-end tests skip if no DSH launcher is available. CI tests DSH 0.3.0-rc.4, 0.4.0-rc.1 and 0.4.0-rc.2 separately with `DSH_E2E_REQUIRED=1`, so a missing launcher fails the job. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
 
 Releases are cut by `.github/workflows/release.yml`: pushing a tag publishes to npm and creates the GitHub Release. It still uses the `NPM_TOKEN` repository secret; moving to npm Trusted Publishing requires 2FA to be enabled on the account first, and the workflow carries a TODO for that switch.
 

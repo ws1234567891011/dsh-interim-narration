@@ -17,7 +17,7 @@ function isFiller(part) {
     .replace(/(\p{Script=Han}) (?=\p{Script=Han})/gu, '$1')
     .replace(/^(?:好的?|收到|明白了?|可以|(?:ok(?:ay)?|sure|got it|understood)\b) */u, '')
   return !words || /^(?:我(?:会)?继续(?:处理)?|继续(?:处理)?|我来处理|现在处理下一部分)$/u.test(words) ||
-    /^(?:我?正在处理中?|处理中|我还在处理|正在进行中)?(?:请?稍(?:等(?:一下|下|片刻|一会儿?)?|候(?:片刻)?))?$/u.test(words) ||
+    /^(?:我?正在处理中?|处理中|我还在处理中?|正在进行中)?(?:(?:请您?)?稍(?:等(?:一下|下|片刻|一会儿?)?|候(?:片刻)?))?$/u.test(words) ||
     /^(?:next|continuing|i will continue|now the next part|on it|(?:i am |im )?(?:still )?working on it)$/u.test(words) ||
     /^(?:please wait|(?:one moment|just a moment|hold on|please hold on|please wait a moment)(?: please)?)$/u.test(words)
 }
@@ -48,15 +48,20 @@ function isNote(before) {
 export function observeRun() {
   const seen = new Set()
   let streak = 0
-  const stats = { calls: 0, batches: 0, opening: null, silent: 0, longest: 0, notes: 0, repeats: 0, noteChars: 0 }
+  const stats = { calls: 0, batches: 0, opening: null, silent: 0, longest: 0, notes: 0, repeats: 0, noteChars: 0,
+    noPublicText: 0, fillerOnly: 0, lateOnly: 0 }
   return {
     commit(content) {
       let calls = 0
-      let before = ''
+      // Keep public text on opposite sides of a tool in separate segments.
+      const segments = ['']
       for (const block of content) {
-        if (block.type === 'tool-call') calls++
-        else if (!calls && block.type === 'text') before += block.text
+        if (block.type === 'tool-call') {
+          calls++
+          segments.push('')
+        } else if (block.type === 'text' && typeof block.text === 'string') segments[calls] += block.text
       }
+      const before = segments[0]
       const value = normalise(before)
       const note = isNote(before)
       if (!calls) {
@@ -74,6 +79,9 @@ export function observeRun() {
         seen.add(value)
       } else {
         stats.silent++
+        if (segments.slice(1).some(isNote)) stats.lateOnly++
+        else if (segments.some(text => text.trim())) stats.fillerOnly++
+        else stats.noPublicText++
         stats.longest = Math.max(stats.longest, ++streak)
       }
     },
@@ -95,14 +103,19 @@ export function summarise(rows) {
   const toolRuns = rows.filter(r => r.requiredCalls > 0)
   const long = toolRuns.filter(r => r.requiredCalls > 2)
   const sum = key => rows.reduce((n, r) => n + r[key], 0)
+  const batches = sum('batches'), notes = sum('notes')
+  const first = rows.filter(r => r.batches > 0)
   return {
     tasks: rows.length, answerMatches: rows.filter(r => r.answerMatch).length,
     callMismatches: rows.filter(r => r.calls !== r.requiredCalls).map(r => r.id),
     openings: [toolRuns.filter(r => r.opening).length, toolRuns.length],
     consecutiveSilence: [long.filter(r => r.longest >= 2).length, long.length],
     insufficientBatches: long.filter(r => r.batches < 2).map(r => r.id),
-    repeats: [sum('repeats'), sum('notes')],
-    batches: sum('batches'), silentBatches: sum('silent'), noteChars: sum('noteChars'),
+    beforeTools: [notes, batches],
+    betweenBatches: [notes - first.filter(r => r.opening).length, batches - first.length],
+    noPublicText: sum('noPublicText'), fillerOnly: sum('fillerOnly'), lateOnly: sum('lateOnly'),
+    repeats: [sum('repeats'), notes],
+    batches, silentBatches: sum('silent'), noteChars: sum('noteChars'),
     totalTokens: rows.length && rows.every(r => Number.isFinite(r.total)) ? sum('total') : null,
   }
 }
