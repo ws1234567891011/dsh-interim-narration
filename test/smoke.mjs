@@ -13,6 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
+import { observeTrial, promptLevel } from './ab/admission.mjs'
 import { answerMatches, observeRun, summarise, totals } from './ab/metrics.mjs'
 import { apply as attachStreamProbe } from './stream-probe.mjs'
 import { progressProjection as progress, inspectStep } from '../lib/progress.js'
@@ -1710,6 +1711,126 @@ test('benchmark scores the exact answer and never infers missing token usage', (
   assert.equal(totals([usage, undefined]).total, null)
   assert.equal(totals([usage, { inputTokens: 1, outputTokens: 3 }]).cacheRead, null)
   assert.equal(totals([]).total, null)
+})
+
+test('the benchmark checks only effective named instructions, not notices, quotes or unrelated blocks', () => {
+  const on = { main: SECTION_NAME, tail: REMINDER_SECTION_NAME, contract: 'main', reminders: ['base', 'extra', 'follow'] }
+  const off = { ...on, contract: '', reminders: [''] }
+  const section = (name, contentIndex) => ({ name, state: 'active', contentIndex })
+  const text = text => ({ type: 'text', text })
+  const system = (sections, content, flags = {}) => ({ role: 'system', content, source: { kind: 'system-prompt', sections, ...flags } })
+  const unreadable = { type: 'text', get text() { throw new Error('unrelated text') } }
+  const base = system([section('other', 0), section(on.main, 1), section(on.tail, 2)], [unreadable, text('main'), text('base')])
+  const change = system([{ ...section(on.tail, 1), noticeIndex: [0] }], [unreadable, text('extra')])
+  const other = ['user', 'assistant', 'tool'].map(role => ({ role, get content() { throw new Error('not a system message') } }))
+  assert.equal(promptLevel([base, ...other], on), 0)
+  assert.equal(promptLevel([base, ...other, change], on), 1)
+  assert.equal(promptLevel([base, change, system([section(on.tail, 0)], [text('follow')])], on), 2)
+  assert.equal(promptLevel([system([], []), ...other], off), 0)
+  assert.equal(promptLevel([base], off), null)
+  assert.equal(promptLevel([base], { ...on, contract: 'wrong variant' }), null)
+  assert.equal(promptLevel([base, system([], [], { reset: true })], on), null)
+  assert.equal(promptLevel([base, system([{ name: on.tail, state: 'retired' }], [])], on), null)
+  assert.equal(promptLevel([base, system([section(on.tail, 1)], [text('extra')])], on), null)
+  assert.equal(promptLevel([{ role: 'user', content: [text('main'), text('base')] }], off), null)
+  assert.equal(promptLevel([system([], [], { complete: true })], off), null, 'a complete preset is not a valid control')
+  assert.equal(promptLevel([base, system([], [], { reset: true })], off), null, 'an earlier treatment contaminates the control')
+})
+
+test('the benchmark counts only root dispatches and scores one successful commit after a retry', () => {
+  const expected = { main: 'main', tail: 'tail', contract: '', reminders: [''] }
+  const root = { id: 'root', header: {} }, child = { id: 'child', header: { origin: 'subagent' } }
+  const messages = [{ role: 'system', source: { kind: 'system-prompt', sections: [] }, content: [] }]
+  const tool = { type: 'tool-call', get arguments() { throw new Error('tool input') } }
+  const reply = { message: { content: [{ type: 'text', text: 'Checking record.' }, tool] } }
+  function trial(exercise, policy = expected) {
+    const { ctx, listeners } = fakeCtx()
+    const reports = []
+    observeTrial(ctx, { expected: policy, isLoopRequest: data => data.loop, observer: observeRun(), finish: v => reports.push(v) })
+    const emit = (type, data = {}, target = root) => listeners.get('session/event')(target, { type, data })
+    const dispatch = extra => {
+      let calls = 0
+      const sentinel = {}
+      const options = Object.freeze({ sessionId: 'root', provider: 'local', model: 'mock-model',
+        tools: [{ name: 'lookup_record', description: 'test', parameters: {} }], messages, loop: true, ...extra })
+      assert.equal(listeners.get('llm/stream')(options, () => { calls++; return sentinel }), sentinel)
+      assert.equal(calls, 1, 'observation must never block or duplicate a model call')
+    }
+    emit('turn/start', {}, child)
+    emit('turn/start')
+    dispatch({ loop: false }) // title generation
+    dispatch({ sessionId: 'child' })
+    emit('assistant/message', reply, child)
+    emit('turn/end', {}, child)
+    exercise(dispatch, emit)
+    emit('turn/end', { reason: { kind: 'completed' } })
+    emit('turn/end')
+    assert.equal(reports.length, 1)
+    return reports[0]
+  }
+  const result = trial((dispatch, emit) => {
+    dispatch(); emit('assistant/attempt', { get stream() { throw new Error('failed output') } })
+    dispatch(); emit('assistant/message', reply)
+    dispatch(); emit('assistant/message', { message: { content: [{ type: 'text', text: 'done' }] } })
+  })
+  assert.equal(result.calls, 1)
+  assert.equal(result.notes, 1)
+  assert.equal(result.requests, 3)
+  assert.equal(result.retries, 1)
+  assert.equal(result.commits, 2)
+  assert.doesNotMatch(JSON.stringify(result), /Checking record|done|root|lookup_record/)
+  assert.equal(trial((_, emit) => emit('assistant/message', reply)), null)
+  assert.equal(trial(dispatch => dispatch()), null)
+  for (const extra of [{ tools: [] }, { messages: [] }, { messages: [null] }, { tools: [null] }]) {
+    assert.equal(trial((dispatch, emit) => { dispatch(extra); emit('assistant/message', reply) }), null)
+  }
+  assert.equal(trial((dispatch, emit) => { dispatch(); emit('assistant/message', { ...reply, interrupted: true }) }), null)
+  const report = summarise([{ ...result, id: 'sequence', requiredCalls: 1 },
+    { ...result, id: 'parallel', requiredCalls: 2, calls: 2 }])
+  assert.deepEqual(report.batchMismatches, ['parallel'])
+  assert.deepEqual(report.callMismatches, [])
+  assert.equal(report.retries, 2)
+  assert.equal(report.requests, 6)
+  assert.equal(summarise([observeRun().snapshot()]).requests, null)
+  for (const change of [{ model: 'other' }, { provider: 'other' }, { reasoningEffort: 'high' },
+    { tools: [{ name: 'lookup_record', description: 'different', parameters: {} }] },
+    { toolHistory: { tools: [{ name: 'other' }], updates: [] } }]) {
+    assert.equal(trial((dispatch, emit) => {
+      dispatch(); emit('assistant/message', reply)
+      dispatch(change); emit('assistant/message', reply)
+    }), null)
+  }
+
+  const on = { ...expected, contract: 'full', reminders: ['base', 'once', 'twice'] }
+  const request = level => ({ messages: [{
+    role: 'system', source: { kind: 'system-prompt', sections: [
+      { name: 'main', contentIndex: 0, state: 'active' }, { name: 'tail', contentIndex: 1, state: 'active' },
+    ] }, content: [{ type: 'text', text: on.contract }, { type: 'text', text: on.reminders[level] }],
+  }] })
+  const quiet = { message: { content: [tool] } }
+  const answer = { message: { content: [{ type: 'text', text: 'finished' }] } }
+  function runLevels(levels) {
+    return trial((dispatch, emit) => {
+      for (const [level, message] of levels) {
+        dispatch(request(level))
+        if (message) emit('assistant/message', message)
+        else emit('assistant/attempt')
+      }
+    }, on)
+  }
+  assert.equal(runLevels([[0, quiet], [0, answer]]), null, 'missed opening must be followed by a reminder')
+  assert.equal(runLevels([[0, reply], [2, answer]]), null, 'an opening must not trigger a follow-up')
+  assert.equal(runLevels([[0, quiet], [1], [0, reply]]), null, 'a retry cannot downgrade the instruction')
+  const retry = runLevels([[0, quiet], [1], [1, reply], [1, answer]])
+  assert.equal(retry.escalatedRequests, 3)
+  assert.equal(retry.escalatedCommits, 2)
+  assert.deepEqual(summarise([retry]).afterReminder, [1, 1], 'neither the failure nor the final answer is a tool batch')
+  const streak = [[0, quiet], [1, quiet], [1, quiet], [1, quiet]]
+  assert.equal(runLevels([...streak, [1, answer]]), null)
+  assert.equal(runLevels([...streak, [2, answer]]).commits, 5)
+  assert.equal(runLevels([[0, reply], [0, quiet], [0, quiet], [1, answer]]).commits, 4)
+  const late = { message: { content: [tool, { type: 'text', text: 'Found the amount.' }] } }
+  assert.equal(runLevels([[0, quiet], [1, quiet], [1, late], [1, quiet], [1, answer]]).commits, 5)
 })
 
 test('the delivery probe distinguishes lost, late and close-only public text without recording content', () => {

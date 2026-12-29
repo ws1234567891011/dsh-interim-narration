@@ -182,9 +182,9 @@ Basics, Prompt and Advanced can each be reset separately. **Reset narration sett
 
 - **Configuration read errors**: the plugin keeps the last valid settings or contributes no prompts until the first successful read. DSH still validates configuration before loading the plugin.
 - **Patch status**: compatibility is rechecked after installation changes. An old backup is never enough to authorize a restore.
-- **Subagent end-to-end test**: `npm run test:e2e:subagent` makes the parent agent call the real `subagent` tool and asserts the child request carries no narration section while the parent keeps both.
+- **Subagent end-to-end test**: `npm run test:e2e:subagent` delegates a real task. It checks that only the parent receives the prompts in skip mode and that each session gets its own reminders in inherit mode.
 
-Since 1.1.0 these ship with the npm package and the GitHub release; upgrading from 1.0.2 needs no config changes.
+Upgrading from 1.0.2 needs no configuration changes. Test scripts live in the source checkout, not in the installed package.
 
 
 ## Versioning and releases
@@ -204,7 +204,7 @@ Since 1.0.0 this project follows semantic versioning: within 1.x no existing opt
 npm ci                      # DSH supplies schemastery at runtime
 npm test                    # entry, host, client, package and release notes (no publishing)
 npm run test:e2e    # one real headless DSH run against a local mock model (~6s)
-npm run test:e2e:subagent  # parent calls subagent; the child must not narrate
+npm run test:e2e:subagent  # check inheritance, opt-out and independent reminders
 npm run test:e2e:prefix    # compare continuous silence and recovery on three APIs
 ```
 

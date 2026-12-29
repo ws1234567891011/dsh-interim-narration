@@ -2,6 +2,9 @@
 // makes task length comparable without giving the model access to files.
 import { writeFileSync } from 'node:fs'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { SECTION_NAME, REMINDER_SECTION_NAME, buildPreview, resolveConfig } from 'dsh-interim-narration'
+import { observeTrial } from './admission.mjs'
 import { observeRun } from './metrics.mjs'
 
 const records = new Map([
@@ -17,8 +20,9 @@ const records = new Map([
 
 export const name = 'narration-eval-probe'
 export const inject = ['tools']
-export function apply(ctx) {
-  const observer = observeRun()
+export function apply(ctx, { arm }) {
+  if (!['off', 'full', 'compact'].includes(arm)) throw new Error('Unknown benchmark arm')
+  const config = resolveConfig({ enabled: arm !== 'off', language: 'zh', contract: arm === 'compact' ? 'compact' : 'full' })
   ctx.tools.register(defineTool({
     name: 'lookup_record',
     description: '按编号查一条虚构的业务记录。关联记录必须用返回的编号另查。',
@@ -26,8 +30,15 @@ export function apply(ctx) {
     output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: value }] },
     async execute({ id }) { return records.get(id.trim().toUpperCase()) ?? '未找到该编号。' },
   }))
-  ctx.on('session/event', (_, event) => {
-    if (event.type === 'assistant/message' && !event.data.interrupted) observer.commit(event.data.message.content)
-    if (event.type === 'turn/end') writeFileSync('counts.json', JSON.stringify(observer.snapshot()))
+  // Six-step trials cannot reach the optional third reminder (batch 8+).
+  observeTrial(ctx, {
+    isLoopRequest: isAgentLoopRequest,
+    observer: observeRun(),
+    expected: {
+      main: SECTION_NAME, tail: REMINDER_SECTION_NAME,
+      contract: buildPreview(config).text.trim(),
+      reminders: [0, 1, 4].map(silentSteps => buildPreview(config, { silentSteps }).reminder.trim()),
+    },
+    finish: (counts, key) => writeFileSync('counts.json', JSON.stringify({ counts, key })),
   })
 }

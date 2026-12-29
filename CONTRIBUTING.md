@@ -29,7 +29,9 @@ npm test
 
 `npm run test:e2e`、`npm run test:e2e:subagent` 和 `npm run test:e2e:prefix` 通过真实 DSH 启动器访问本机模拟端点。可用 `DSH_CLI` 指定启动器；设置 `DSH_E2E_REQUIRED=1` 可避免因找不到 DSH 而跳过。三项均使用临时配置和模拟密钥，不需要真实模型额度。
 
-子代理测试中的 `mixed-quiet` 和 `mixed-narrated` 把 `subagent` 和 `list_agents` 放在同一批。后者带开场说明并启用 `longWaitProgress`。探针按结果的调用 ID 核对进度：`pendingCounts` 与 `categories` 顺序一致，从 `[1, 1]` 变成 `[0, 1]` 或 `[1, 0]`，最后是 `[0, 0]`；最终回答会清空进度。调用 ID 不出现在客户端视图中。`short-quiet` 则把两个工具放在相邻批次，检查上批摘要不夹带当前批的待返回计数。回环只验证宿主投影，30 秒的显示边界由客户端测试用可控时钟验证。
+子代理测试先检查父子会话是否互相影响。`default-quiet-child` 不写 `subagents`，父会话有说明、子会话静默，只有子会话会被提醒。`inherit-speaking-child` 把两者对调。`skip-quiet-child` 则验证跳过子代理时，子会话连基础提示也不会收到。三组都让子代理真的调用一次 `list_agents`，在模拟端点核对首次请求和工具返回后的下一次请求。
+
+`mixed-quiet` 和 `mixed-narrated` 把 `subagent` 和 `list_agents` 放在同一批。后者带开场说明并启用 `longWaitProgress`。探针按结果的调用 ID 核对进度：`pendingCounts` 与 `categories` 顺序一致，从 `[1, 1]` 变成 `[0, 1]` 或 `[1, 0]`，最后是 `[0, 0]`；最终回答会清空进度。调用 ID 不出现在客户端视图中。`short-quiet` 则把两个工具放在相邻批次，检查上批摘要不夹带当前批的待返回计数。30 秒的显示边界由客户端测试用可控时钟验证。
 
 `waiting-only` 和 `update-after-wait` 区分只说「稍等」和等待语后跟具体说明的批次。`formatted-wait` 和 `literal-status` 区分强调的等待语与代码中的返回值。更新短句识别规则时，在 `test/wait-notes.mjs` 同时添加等待语和容易混淆的实质回复。软换行可以拆开短语，空行、列表项、引用和工具调用不能拼接。宿主投影、独立评测和新旧两种客户端流都用这些例子；客户端还逐字检查拆块位置，确保进度行不闪退。投影计算规则改变时要递增 `stateVersion`，避免沿用旧判定。
 
@@ -44,7 +46,7 @@ npm test
 
 ## 可选：比较真实模型的叙述效果
 
-这项实验**会消耗模型额度**，不在 `npm test`、CI 或插件运行时执行。准备一份可信的、只配置模型路由的 DSH overlay，通过 `apiKeyEnv` 引用当地环境变量，不要把密钥、桌面 profile 或私人对话提交到仓库。使用 DSH 0.3.0-rc.4 的 headless 启动器（可用 `DSH_CLI` 指定可执行文件）。
+这项实验**会消耗模型额度**，不在 `npm test`、CI 或插件运行时执行。准备一份可信的、只配置模型路由的 DSH overlay，通过 `apiKeyEnv` 引用本机环境变量，不要把密钥、桌面 profile 或私人对话提交到仓库。建议使用已验证的 DSH 0.4.0-rc.2 headless 启动器（可用 `DSH_CLI` 指定可执行文件）。
 
 ```bash
 npm run eval:ab -- --live /path/to/model-only.yml all
@@ -52,7 +54,11 @@ npm run eval:ab -- --live /path/to/model-only.yml all
 
 `paired`（默认）跑关闭与完整两组，`compact` 只跑精简，`all` 轮换三组顺序。每组 4 个独立会话：直接计算、单次查询、核对付款和库存追溯。每题限时 90 秒，超过 6 步中止。临时 profile 只开放查询虚构记录的工具；评测输出只含计数，不含对话或工具内容。DSH 会在临时目录写会话，脚本退出时清理。
 
-- `openings`：3 个预设工具任务中，首批工具前有非空、非常见应答正文的任务数。`consecutiveSilence`：2 个预设长任务中，至少连续两个工具批次没有这类正文的任务数。两个比率都按预设任务计算，检查 `callMismatches` 和 `insufficientBatches` 后再比较。
+每次主会话请求都会在 `llm/stream` 入口检查两段具名提示，按之前成功提交的批次独立推算该有哪一级提醒。关闭组不能出现本插件指令。缺少可核验的来源、完整预设排除了插件、模型设置或工具声明不同、提醒错误、请求与提交对不上时，脚本不生成整组比较结果。核验发生在接口转换前，不能证明上游完整转发或页面已显示文字。每题每组只跑一次，不能从这几个样本推断某一模型的普遍表现，也不能把差异归因于某一句提示词。
+
+- `requests` 包含重试，`retries` 统计未提交为回复的尝试。`escalatedRequests` 是带加强提醒的请求次数，`escalatedCommits` 只统计这类请求中已提交的助手消息，两者都不是新增提醒的次数。
+- `afterReminder`：带加强提醒的已提交工具批次中，工具前有有效正文的批次数 / 这类批次总数。重试失败、单独的最终回答不计。`[0, 0]` 表示没有可观察的机会，不代表提醒失效。
+- `openings`：3 个预设工具任务中，首批工具前有非空、非常见应答正文的任务数。`consecutiveSilence`：2 个预设长任务中，至少连续两个工具批次没有这类正文的任务数。先查 `callMismatches`、`batchMismatches` 和 `insufficientBatches`。查询依赖上一条记录的编号；即使总调用次数正确，把几次查询合并到一批也会减少汇报机会。
 - `beforeTools`：首个调用前有有效正文的批次数 / 实际批次数；`betweenBatches` 在分子和分母里都扣除每个会话的首批。没有适用批次时为 `[0, 0]`，不代表成功或失败。
 - `silentBatches` 分成互斥的三类：`noPublicText`（无非空正文）、`fillerOnly`（只有应答、等待语或符号）、`lateOnly`（第一次调用后才有有效文字）。同一批有多次调用时，不能把跨调用的文字拼成开场。
 - `repeats`：同题内忽略标点、空白、大小写后重复的进度段数 / 全部有效进度段数。分母为零时不可计算。它不评判语义和有用程度。单独的最终答案不算进度。

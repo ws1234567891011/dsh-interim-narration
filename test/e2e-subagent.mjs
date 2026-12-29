@@ -1,8 +1,8 @@
 // End-to-end test for the subagent narration switch: boots a temporary
 // headless DSH profile against an in-process mock LLM, has the parent agent
-// call the `subagent` tool, and asserts that the child request carries no
-// narration section while the parent request still does. A separate probe
-// verifies the parent wire projection independently of the prompt policy.
+// delegate to a child and checks both skip and inherit at the mock boundary.
+// A separate probe verifies the parent wire projection independently of the
+// prompt policy, including while the child makes a tool call of its own.
 // Skips cleanly when no DSH launcher is available unless explicitly required.
 import http from 'node:http'
 import fs from 'node:fs'
@@ -38,6 +38,8 @@ function instructionTexts(body) {
 // A title-generation request can lack the plugin sections too. Classify by the
 // request's own user task and tools, never by the property under test.
 const childTask = 'Reply with exactly: CHILD-OK'
+const lookupTask = 'Call list_agents once, then reply with exactly: CHILD-OK'
+const childNote = 'I will check which agents are available.'
 function isTask(body, task) {
   return Boolean(body?.tools?.length && body.messages?.some(message =>
     message.role === 'user' && JSON.stringify(message.content)?.includes(task)))
@@ -54,7 +56,7 @@ function includesText({ content }, marker) {
 // tool arguments and results. Even trace mode only gets assertion facts.
 function requestFacts(body, parentTask, opening) {
   const parent = isTask(body, parentTask)
-  const child = isTask(body, childTask)
+  const child = !parent && (isTask(body, childTask) || isTask(body, lookupTask))
   if (!parent && !child) return { parent, child }
   const system = systemTextOf(body)
   const instructions = instructionTexts(body)
@@ -69,16 +71,21 @@ function requestFacts(body, parentTask, opening) {
     finalGuidance: system.includes('不再重复过程'),
     toolReturned: body.messages.some(m => m.role === 'tool' && m.tool_call_id === 'call_probe_1'),
     inspectionReturned: body.messages.some(m => m.role === 'tool' && m.tool_call_id === 'call_probe_2'),
+    childReturned: body.messages.some(m => m.role === 'tool' && m.tool_call_id === 'call_child_lookup'),
+    childSpoke: body.messages.some(m => m.role === 'assistant' && includesText(m, childNote)),
+    canInspect: body.tools.some(t => t.function?.name === 'list_agents'),
     openingSent: Boolean(opening) && body.messages.some(m => m.role === 'assistant' && includesText(m, opening)),
     exposedReasoning: body.messages.some(m => m.role !== 'tool' && includesText(m, reasoningMarker)),
   }
 }
 
 /** Start an OpenAI-compatible mock that lets the parent call the subagent tool. */
-async function startMock(parentTask, { opening, inspection, reasoning }) {
+async function startMock(parentTask, { opening, inspection, reasoning, childLookup }) {
   const requests = []
   const delegate = {
-    id: 'call_probe_1', function: { name: 'subagent', arguments: JSON.stringify({ description: 'probe child', prompt: childTask }) },
+    id: 'call_probe_1', function: { name: 'subagent', arguments: JSON.stringify({
+      description: 'probe child', prompt: childLookup ? lookupTask : childTask,
+    }) },
   }
   // Change category without starting another child. Keep the same call IDs
   // whether both calls share an assistant message or use consecutive steps.
@@ -87,6 +94,7 @@ async function startMock(parentTask, { opening, inspection, reasoning }) {
   if (inspection === 'same') batches[0].push(inspect)
   if (inspection === 'next') batches.push([inspect])
   let parentRequests = 0
+  let childRequests = 0
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     if (req.method === 'GET' && url.pathname.endsWith('/models')) {
@@ -111,14 +119,17 @@ async function startMock(parentTask, { opening, inspection, reasoning }) {
     requests.push(facts)
     const created = Math.floor(Date.now() / 1000)
     const base = { id: `chatcmpl-mock-${requests.length}`, object: 'chat.completion.chunk', created, model: body?.model ?? 'mock-model' }
-    const { parent } = facts
+    const { parent, child } = facts
     if (parent) parentRequests += 1
-    const batch = parent && batches[parentRequests - 1]
+    if (child) childRequests += 1
+    const childBatch = child && childLookup && childRequests === 1
+    const batch = childBatch ? [{ ...inspect, id: 'call_child_lookup' }] : parent && batches[parentRequests - 1]
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
     if (batch) {
       const deltas = []
-      if (parentRequests === 1 && reasoning) deltas.push({ reasoning_content: reasoningMarker })
-      if (parentRequests === 1 && opening) deltas.push({ content: opening })
+      if (parent && parentRequests === 1 && reasoning) deltas.push({ reasoning_content: reasoningMarker })
+      if (parent && parentRequests === 1 && opening) deltas.push({ content: opening })
+      if (childBatch && childLookup === 'narrated') deltas.push({ content: childNote })
       for (const [index, call] of batch.entries()) {
         deltas.push({ tool_calls: [{ index, type: 'function', ...call }] })
       }
@@ -178,6 +189,14 @@ if (!cli) {
 // Run the same real delegation with different narration conditions. A
 // positive-only test cannot detect a reminder that fires on every tool call.
 for (const scenario of [
+  // Opposite outcomes expose a counter shared across sessions. Omit the
+  // setting in the first case so it also exercises the real schema default.
+  { name: 'default-quiet-child', announcePlan: true, opening: 'Checking with a helper.', escalate: false,
+    narrated: true, childLookup: 'silent' },
+  { name: 'inherit-speaking-child', announcePlan: true, opening: '', escalate: true,
+    narrated: false, childLookup: 'narrated', subagents: 'inherit' },
+  { name: 'skip-quiet-child', announcePlan: true, opening: 'Checking with a helper.', escalate: false,
+    narrated: true, childLookup: 'silent', subagents: 'skip' },
   { name: 'reasoning-only', announcePlan: true, reasoning: true, opening: '', escalate: true, narrated: false },
   { name: 'reasoning-and-text', announcePlan: true, reasoning: true, opening: 'Checking with a helper.', escalate: false, narrated: true },
   { name: 'missed-opening', announcePlan: true, opening: '', escalate: true, narrated: false },
@@ -230,6 +249,7 @@ for (const scenario of [
 
     const trace = path.join(tmp, 'stream.log')
     const streamProbe = installStreamProbe(profileDir, trace)
+    const mode = scenario.childLookup ? scenario.subagents : 'skip'
     const yaml = [
       '- id: llm-pi-ai',
       '  config:',
@@ -255,7 +275,7 @@ for (const scenario of [
       '        maxSentences: 1',
       '        minToolCalls: 2',
       '        contract: compact',
-      '        subagents: skip',
+      ...(mode ? [`        subagents: ${mode}`] : []),
       '        debug: true',
       `        logFile: ${JSON.stringify(logFile)}`,
       '    - id: narration-progress-probe',
@@ -282,9 +302,23 @@ for (const scenario of [
     assert(childRequests.length >= 1, 'the mock never received a child (subagent) chat request')
     assert(parentRequests.length >= 2, 'the parent request never continued after the tool call')
     assert(!mock.requests.some(entry => entry.exposedReasoning), 'synthetic reasoning leaked into public request text')
-    for (const entry of childRequests) {
-      assert(!entry.hasContract, 'subagent request still carries the narration contract')
-      assert(!entry.hasWarning, 'subagent request still carries the escalation')
+    if (mode === 'skip') {
+      for (const entry of childRequests) {
+        assert(!entry.hasContract, 'skipped child received narration instructions')
+        assert(!entry.hasWarning, 'skipped child received an escalation')
+      }
+    } else {
+      assert(childRequests.every(entry => entry.bothSections && entry.announcePlan && entry.sentenceCap && entry.finalGuidance),
+        'child did not inherit the actual parent prompt settings')
+    }
+    if (scenario.childLookup) {
+      const [firstChild, nextChild] = childRequests
+      assert(childRequests.length === 2 && firstChild.canInspect && !firstChild.childReturned && nextChild.childReturned,
+        'expected a single child lookup followed by its result')
+      assert(!firstChild.hasWarning, 'child inherited a parent escalation')
+      assert(nextChild.childSpoke === (scenario.childLookup === 'narrated'), 'child public note replay mismatch')
+      assert(nextChild.escalated === (mode !== 'skip' && scenario.childLookup === 'silent'), 'wrong child escalation')
+      assert(!parentRequests.some(entry => entry.childReturned || entry.childSpoke), 'child history escaped into parent')
     }
     assert(parentRequests.every(entry => entry.bothSections), 'parent requests must keep both narration sections')
 
@@ -314,7 +348,7 @@ for (const scenario of [
     assert(new RegExp(`^${first}/${first}${next}( T/T)+$`).test(frames), `unexpected live/committed order: ${frames}`)
     assert(fs.existsSync(logFile), 'debug log was not written')
     const logText = fs.readFileSync(logFile, 'utf8')
-    assert(/mounted order=\d+.*subagents=skip/.test(logText), 'debug log does not show subagents=skip')
+    assert(logText.includes(`subagents=${mode ?? 'inherit'} `), 'debug log does not show expected child mode')
     assert(!logText.includes(reasoningMarker), 'synthetic reasoning leaked into the debug log')
 
     const projection = scenario.inspection === 'same' ? 'delegate+inspect:0→1→2'

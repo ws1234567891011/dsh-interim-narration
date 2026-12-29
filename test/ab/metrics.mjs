@@ -103,11 +103,16 @@ export function summarise(rows) {
   const toolRuns = rows.filter(r => r.requiredCalls > 0)
   const long = toolRuns.filter(r => r.requiredCalls > 2)
   const sum = key => rows.reduce((n, r) => n + r[key], 0)
+  const audited = key => rows.length && rows.every(r => Number.isSafeInteger(r[key])) ? sum(key) : null
   const batches = sum('batches'), notes = sum('notes')
   const first = rows.filter(r => r.batches > 0)
   return {
     tasks: rows.length, answerMatches: rows.filter(r => r.answerMatch).length,
+    requests: audited('requests'), escalatedRequests: audited('escalatedRequests'), retries: audited('retries'),
+    escalatedCommits: audited('escalatedCommits'),
+    afterReminder: [audited('reminderNotes'), audited('reminderBatches')],
     callMismatches: rows.filter(r => r.calls !== r.requiredCalls).map(r => r.id),
+    batchMismatches: rows.filter(r => r.batches !== r.requiredCalls).map(r => r.id),
     openings: [toolRuns.filter(r => r.opening).length, toolRuns.length],
     consecutiveSilence: [long.filter(r => r.longest >= 2).length, long.length],
     insufficientBatches: long.filter(r => r.batches < 2).map(r => r.id),

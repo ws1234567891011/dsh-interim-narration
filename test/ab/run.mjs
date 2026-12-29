@@ -76,10 +76,11 @@ try {
   mkdirSync(plugin, { recursive: true })
   mkdirSync(probe)
   for (const file of ['lib', 'package.json', 'cordis.patch.yml']) cpSync(join(root, file), join(plugin, file), { recursive: true })
-  for (const file of ['probe.mjs', 'metrics.mjs']) cpSync(join(here, file), join(probe, file))
+  for (const file of ['probe.mjs', 'metrics.mjs', 'admission.mjs']) cpSync(join(here, file), join(probe, file))
   writeFileSync(join(probe, 'package.json'), JSON.stringify({ name: 'narration-eval-probe', type: 'module', main: 'probe.mjs' }))
   const names = variants[selection]
   const arms = Object.fromEntries(names.map(name => [name, []]))
+  let baseline
   for (const [i, [id, task, expected, requiredCalls]] of tasks.entries()) {
     // Rotate order to avoid always running the same condition first.
     const offset = i % names.length
@@ -88,14 +89,18 @@ try {
         '- id: tool-registry-native', '  config:', '    allow: [lookup_record]',
         ...['session-title-llm', 'skill-filesystem', 'agent-instructions', 'tool-web'].flatMap(key => [`- id: ${key}`, '  disabled: true']),
         '- insert:', '    - id: narration-eval-probe', '      name: narration-eval-probe',
+        '      config:', `        arm: ${arm}`,
         '    - id: dsh-interim-narration', '      name: dsh-interim-narration',
         '      config:', `        enabled: ${arm !== 'off'}`, '        language: zh',
         `        contract: ${arm === 'compact' ? 'compact' : 'full'}`, '',
       ].join('\n'))
       writeFileSync(counts, 'null')
       const { answer, usage, steps } = await run(task)
-      const recorded = JSON.parse(readFileSync(counts, 'utf8'))
-      if (!recorded || !answer?.trim()) throw new Error('Missing observer data or final answer')
+      const { counts: recorded, key } = JSON.parse(readFileSync(counts, 'utf8')) ?? {}
+      if (!recorded || !key || recorded.commits !== steps) throw new Error(`Unverified DSH requests or step count: ${id}/${arm}`)
+      baseline ??= key
+      if (key !== baseline) throw new Error(`Inconsistent model settings or tools: ${id}/${arm}`)
+      if (!answer?.trim()) throw new Error('Missing final answer')
       const row = { id, arm, ...recorded, answerMatch: answerMatches(answer, expected), requiredCalls, steps, ...usage }
       arms[arm].push(row)
       console.log(JSON.stringify(row))
