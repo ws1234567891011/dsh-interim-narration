@@ -35,7 +35,8 @@ npm test
 
 前缀测试覆盖 `openai-completions`、`openai-responses` 和 `anthropic-messages`。每种接口分别开关加压，跑持续静默、恢复汇报后再次静默两种场景，共 12 组。每组用中文提示词，分 13 批调用 `list_agents`，再给最终答案。
 
-- 正文应在工具**调用**之前，不能只看它是否早于工具**结果**。Responses 按 `commentary` 消息与 `function_call` 的顺序检查，Messages 按内容块检查。Completions 回放可能把文字和调用放进同一个对象，所以子代理探针另查宿主提交的块顺序。`reasoning-only` 和 `reasoning-and-text` 使用合成标记，确认思考不计作正文。回环验证的是已给出正文时的传递，不是某个真实模型的遵循率。
+- 正文应在工具**调用**之前，不能只看它是否早于工具**结果**。Responses 检查 `output_text` 和 `function_call` 的顺序；恢复场景第 5 批带 `phase: commentary`，第 9 批省略 `phase`、分两次发送正文。Messages 按内容块检查。Completions 第 5 批在同一帧传正文和调用，不能从回放对象的字段顺序推断实时顺序。
+- `test/stream-probe.mjs` 只装进临时测试环境。它对照主会话的实时流、提交的消息和结束帧序号，只写标记：`T` 是非空白正文，`E` 表示直到块结束才收到正文，`C` 是工具调用的开始。`TC/TC` 表示实时、提交时都先有文字；`TC/C` 表示实时有文字，提交时却没有；`CT/CT` 表示文字晚于调用。等待语也属于文字，是否算有效进展另测。`reasoning-only` 和 `reasoning-and-text` 用合成标记验证思考不计作正文。回环不能证明真实模型的遵循率或浏览器绘制时机。
 - 关闭加压：14 次请求都没有新提醒。开启加压：两种场景都在第 1、4 批后追加提醒。只有 Messages 模拟接口声明 `supportsMidConvoSystemMessages: true`，且只在恢复场景的第 8 批后多一次。第 6–8 批只有中英文等待语，不能算有效进展，第 9 批恢复后不再追加。
 - 比较指令、工具定义和每条已发送消息的摘要。Messages 仅允许上次尾消息最后一个块移除 `ephemeral` 缓存标记；不能忽略工具结果里的同名字段。原生追加的提醒必须来自 `system` 角色，不从工具参数或结果提取正文。日志不输出请求原文。测试验证的是请求序列，不是服务端命中率。
 

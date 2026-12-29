@@ -14,6 +14,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { answerMatches, observeRun, summarise, totals } from './ab/metrics.mjs'
+import { apply as attachStreamProbe } from './stream-probe.mjs'
 import { progressProjection as progress, inspectStep } from '../lib/progress.js'
 import { waits, updates } from './wait-notes.mjs'
 import {
@@ -1709,6 +1710,40 @@ test('benchmark scores the exact answer and never infers missing token usage', (
   assert.equal(totals([usage, undefined]).total, null)
   assert.equal(totals([usage, { inputTokens: 1, outputTokens: 3 }]).cacheRead, null)
   assert.equal(totals([]).total, null)
+})
+
+test('the delivery probe distinguishes lost, late and close-only public text without recording content', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'narration-trace-'))
+  try {
+    const { ctx, listeners } = fakeCtx()
+    const reportFile = path.join(tmp, 'trace')
+    attachStreamProbe(ctx, { reportFile })
+    const session = { header: {} }
+    const event = listeners.get('session/event')
+    const stream = listeners.get('agent/assistant-stream')
+    event(session, { type: 'turn/start' })
+    const hidden = { type: 'reasoning', get text() { throw new Error('private') } }
+    const text = { type: 'text', text: 'public marker' }
+    const tool = { type: 'tool-call', get arguments() { throw new Error('tool input') } }
+    const delta = { type: 'text-delta', index: 1, text: text.text }
+    const call = { type: 'block-start', index: 2, blockType: 'tool-call' }
+    const closed = block => ({ type: 'block-end', index: 1, block })
+    let step = 0
+    function simulate(chunks, content) {
+      const seq = ++step * 3
+      const send = frame => stream({ agent: { session }, frame: { attemptId: `attempt-${step}`, ...frame } })
+      send({ type: 'start', turn: 1, step })
+      for (const chunk of chunks) send({ type: 'chunk', chunk })
+      event(session, { type: 'assistant/message', seq, data: { turn: 1, step, message: { content } } })
+      send({ type: 'end', outcome: { kind: 'committed', eventType: 'assistant/message', seq } })
+    }
+    simulate([{ type: 'reasoning-delta', get text() { throw new Error('private') } }, closed(hidden), call], [hidden, tool])
+    simulate([delta, delta, closed(text), call], [text, tool])
+    simulate([delta, closed({ type: 'text', text: '' }), call], [tool])
+    simulate([{ ...delta, text: ' ' }, call, delta], [tool, text])
+    simulate([closed(text), call], [text, tool])
+    assert.equal(fs.readFileSync(reportFile, 'utf8'), 'C/C\nTC/TC\nTC/C\nCT/CT\nEC/TC\n')
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }) }
 })
 
 test('public note metrics separate missing prose, filler, late notes and timely updates without inspecting reasoning', () => {

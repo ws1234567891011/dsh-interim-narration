@@ -9,7 +9,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { findCli, isolatedEnv, removeDir, runCli } from './e2e-cli.mjs'
+import { findCli, installStreamProbe, isolatedEnv, removeDir, runCli } from './e2e-cli.mjs'
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const PROFILE_PREFIX = 'e2e-subagent'
@@ -228,6 +228,8 @@ for (const scenario of [
       name: 'narration-progress-probe', private: true, type: 'module', main: 'index.mjs',
     }))
 
+    const trace = path.join(tmp, 'stream.log')
+    const streamProbe = installStreamProbe(profileDir, trace)
     const yaml = [
       '- id: llm-pi-ai',
       '  config:',
@@ -260,6 +262,7 @@ for (const scenario of [
       '      name: narration-progress-probe',
       '      config:',
       `        reportFile: ${JSON.stringify(reportFile)}`,
+      `    - ${JSON.stringify(streamProbe)}`,
     ].join('\n')
     fs.writeFileSync(overlay, `${yaml}\n`)
 
@@ -303,6 +306,12 @@ for (const scenario of [
     if (!scenario.escalate) assert(!parentRequests.some(entry => entry.escalated), 'unexpected late reminder')
 
     assertProgress(reportFile, scenario)
+    // Child completion can wake the parent for a second final reply, but
+    // no child output or reasoning may be mistaken for the opening note.
+    const first = (scenario.opening ? 'T' : '') + (scenario.inspection === 'same' ? 'CC' : 'C')
+    const next = scenario.inspection === 'next' ? ' C/C' : ''
+    const frames = fs.readFileSync(trace, 'utf8').trim().split('\n').join(' ')
+    assert(new RegExp(`^${first}/${first}${next}( T/T)+$`).test(frames), `unexpected live/committed order: ${frames}`)
     assert(fs.existsSync(logFile), 'debug log was not written')
     const logText = fs.readFileSync(logFile, 'utf8')
     assert(/mounted order=\d+.*subagents=skip/.test(logText), 'debug log does not show subagents=skip')

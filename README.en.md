@@ -125,7 +125,11 @@ The Display tab and `/narration` offer the same two presets. When DSH supports *
 
 Start a fresh chat and ask for separate read-only checks. For example: “Read the package manifest, then the lockfile and finally the changelog. Before each check, tell me in one sentence what you’re checking. Do the versions agree?” Look for assistant prose before the first call and between checks. If the task has finished, expand the completed work steps but leave Think collapsed.
 
-If the same task behaves differently across connections, check whether the service preserves assistant text before tool calls. Chat Completions can return content and tool calls in a single response. Responses can send a message with `phase: commentary` before a call. Neither guarantees notes. Chat alone cannot distinguish a model that omitted text from an intermediary that dropped it. The plugin never switches APIs for you.
+What did you see?
+
+- **The note disappears when the answer finishes.** Expand the completed steps. If the note is still there, it was folded. To keep the text while folding tool rows, choose **Display → Replies kept after collapse → All replies** if available.
+- **Text appeared briefly but isn't in the expanded history.** The service may have sent inconsistent events. In a simulated Responses stream on DSH 0.4.0-rc.2, a text delta followed by an empty message at item completion left no text in the saved reply.
+- **Similar words appear only inside Think.** That doesn't count as assistant prose. Chat Completions can send `content` and `tool_calls` in one response. Responses can send `output_text` before a call, with or without `phase: commentary`. A screenshot alone can't tell you whether the model omitted prose or a gateway dropped it. The plugin neither republishes reasoning nor switches APIs for you.
 
 ## What it actually changes
 

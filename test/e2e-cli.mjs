@@ -1,7 +1,7 @@
 // Shared by the loopback-only tests. The opt-in live benchmark has its
 // own launcher: it needs model credentials, whereas these tests never do.
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -15,6 +15,15 @@ export function isolatedEnv(tmp, source = process.env) {
     DSH_PERMISSION_MODE: 'read-only', MOCK_API_KEY: 'mock-key',
     TEMP: tmp, TMP: tmp, TMPDIR: tmp,
   }
+}
+
+export function installStreamProbe(profileDir, reportFile) {
+  const name = 'narration-stream-probe'
+  const dest = join(profileDir, 'node_modules', name)
+  mkdirSync(dest)
+  copyFileSync(new URL('./stream-probe.mjs', import.meta.url), join(dest, 'index.mjs'))
+  writeFileSync(join(dest, 'package.json'), JSON.stringify({ name, private: true, type: 'module', main: 'index.mjs' }))
+  return { id: name, name, config: { reportFile } }
 }
 
 export function removeDir(tmp) {
