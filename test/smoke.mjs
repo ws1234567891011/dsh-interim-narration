@@ -14,8 +14,8 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { observeTrial, promptLevel } from './ab/admission.mjs'
-import { answerMatches, observeRun, summarise, totals } from './ab/metrics.mjs'
-import { apply as attachStreamProbe } from './stream-probe.mjs'
+import { answerMatches, deliveryCounts, observeRun, summarise, totals } from './ab/metrics.mjs'
+import { apply as attachStreamProbe, observeStreams } from './stream-probe.mjs'
 import { progressProjection as progress, inspectStep } from '../lib/progress.js'
 import { waits, updates } from './wait-notes.mjs'
 import {
@@ -341,6 +341,25 @@ test('the main instructions and every reminder ask for public prose in the same 
       assert.doesNotMatch(reminder, /<\/?(?:think|commentary)>|\b(?:reasoning_content|tool_calls)\b/)
     }
     assert.deepEqual(buildPreview(policy), buildPreview(resolveConfig({ language, contract, liveProgress: true })))
+  }
+})
+
+test('count the upcoming batch before calling, without requiring a note before a direct answer', () => {
+  for (const language of ['zh', 'en']) for (const contract of ['full', 'compact']) {
+    const zh = language === 'zh'
+    for (const minToolCalls of [0, 1, 2, 10]) {
+      const config = { language, contract, minToolCalls, announcePlan: false, maxSentences: 1 }
+      const { text, reminder } = buildPreview(resolveConfig(config))
+      const gate = zh ? `算上下一批，本轮累计超过 ${minToolCalls} 次` : `this turn's total above ${minToolCalls} tool call`
+      for (const section of [text, reminder]) {
+        assert.equal(section.includes(gate), minToolCalls > 0, `${language} limit=${minToolCalls}`)
+        assert.doesNotMatch(section, /超过 0 次|above 0 tool|第一步|first tool call|1–1/)
+        assert.match(section, zh ? /完成就直接给答案/ : /when done, (?:answer|give the answer) directly/i)
+      }
+      const quiet = buildPreview(resolveConfig({ ...config, reminder: false }))
+      assert.equal(quiet.text, text)
+      assert.equal(quiet.reminder, '')
+    }
   }
 })
 
@@ -772,6 +791,17 @@ test('an announced short task needs no extra narration; crossing the limit with 
   assert.equal(p.reminder(), base)
   p.step(4, 1)
   assert.match(p.reminder(), /最近一轮出现过/)
+})
+
+test('one note covers a parallel batch which takes a short task from one to three calls', () => {
+  for (const speak of [true, false]) {
+    const p = narrationProbe()
+    const base = p.reminder()
+    p.step(1, 1, '先查发票编号。')
+    assert.equal(p.reminder(), base)
+    p.step(2, 2, speak ? '查到两张发票，接下来一起核对金额。' : '')
+    assert.equal(p.reminder() === base, speak)
+  }
 })
 
 test('parallel tools count as a single silent step, and a cancelled turn never nags the next user', () => {
@@ -1854,17 +1884,96 @@ test('the delivery probe distinguishes lost, late and close-only public text wit
       const seq = ++step * 3
       const send = frame => stream({ agent: { session }, frame: { attemptId: `attempt-${step}`, ...frame } })
       send({ type: 'start', turn: 1, step })
-      for (const chunk of chunks) send({ type: 'chunk', chunk })
+      chunks = [...chunks, { type: 'finish', reason: { kind: 'tool-calls' } }]
+      for (const [index, chunk] of chunks.entries()) send({ type: 'chunk', index, chunk })
       event(session, { type: 'assistant/message', seq, data: { turn: 1, step, message: { content } } })
-      send({ type: 'end', outcome: { kind: 'committed', eventType: 'assistant/message', seq } })
+      send({ type: 'end', index: chunks.length, outcome: { kind: 'committed', eventType: 'assistant/message', seq } })
     }
-    simulate([{ type: 'reasoning-delta', get text() { throw new Error('private') } }, closed(hidden), call], [hidden, tool])
+    simulate([{ type: 'reasoning-delta', index: 1, get text() { throw new Error('private') } }, closed(hidden), call], [hidden, tool])
     simulate([delta, delta, closed(text), call], [text, tool])
     simulate([delta, closed({ type: 'text', text: '' }), call], [tool])
     simulate([{ ...delta, text: ' ' }, call, delta], [tool, text])
     simulate([closed(text), call], [text, tool])
     assert.equal(fs.readFileSync(reportFile, 'utf8'), 'C/C\nTC/TC\nTC/C\nCT/CT\nEC/TC\n')
+    event(session, { type: 'turn/end' })
+    event(session, { type: 'turn/start' })
+    const send = frame => stream({ agent: { session }, frame: { attemptId: 'wake', ...frame } })
+    send({ type: 'start', turn: 2, step: 1 })
+    send({ type: 'chunk', index: 0, chunk: delta })
+    send({ type: 'chunk', index: 1, chunk: { type: 'finish', reason: { kind: 'stop' } } })
+    event(session, { type: 'assistant/message', seq: 20, data: { turn: 2, step: 1, message: { content: [text] } } })
+    event({ header: { origin: 'subagent' } }, { type: 'turn/end' })
+    assert.ok(fs.readFileSync(reportFile, 'utf8').endsWith('EC/TC\n'))
+    event(session, { type: 'turn/end' }) // No end frame for the second answer.
+    assert.ok(fs.readFileSync(reportFile, 'utf8').endsWith('EC/TC\nunsettled stream\n'))
   } finally { fs.rmSync(tmp, { recursive: true, force: true }) }
+})
+
+test('incomplete or inconsistent streams are not evidence of silence, even on retries', () => {
+  const tool = { type: 'tool-call', get arguments() { throw new Error('private input') } }
+  const publicText = { type: 'text', text: 'Working on record 8.' }
+  const delta = { type: 'text-delta', index: 0, text: publicText.text }
+  const call = { type: 'tool-call-delta', index: 1, get argumentsDelta() { throw new Error('private input') } }
+  const close = (index, block) => ({ type: 'block-end', index, block })
+  const finish = { type: 'finish', reason: { kind: 'tool-calls' } }
+  function replay(chunks, { indexes, end = chunks.length, retry = false, content = [publicText, tool], seq = 7 } = {}) {
+    const { ctx, listeners } = fakeCtx()
+    const session = { header: {} }, trace = []
+    const settled = observeStreams(ctx, marker => trace.push(marker))
+    const emit = listeners.get('session/event')
+    const send = (frame, attemptId = 'a') => listeners.get('agent/assistant-stream')({ agent: { session }, frame: { attemptId, ...frame } })
+    emit(session, { type: 'turn/start' })
+    send({ type: 'start', turn: 1, step: 1 })
+    assert.equal(settled(), false)
+    chunks.forEach((chunk, i) => send({ type: 'chunk', index: indexes ? indexes[i] : i, chunk }))
+    const type = retry ? 'assistant/attempt' : 'assistant/message'
+    emit(session, { type, seq: 7, data: { turn: 1, step: 1, message: { content }, get stream() { throw new Error('private') } } })
+    send({ type: 'end', index: end, outcome: { kind: 'committed', eventType: type, seq } })
+    if (retry) {
+      // A failed attempt alone is never a valid sample. Retry the same step
+      // silently so any leaked prose from the failed attempt changes the score.
+      send({ type: 'start', turn: 1, step: 1 }, 'b')
+      send({ type: 'chunk', index: 0, chunk: call }, 'b')
+      send({ type: 'chunk', index: 1, chunk: finish }, 'b')
+      emit(session, { type: 'assistant/message', seq: 8, data: { turn: 1, step: 1, message: { content: [tool] } } })
+      send({ type: 'end', index: 2, outcome: { kind: 'committed', eventType: 'assistant/message', seq: 8 } }, 'b')
+    }
+    assert.doesNotMatch(JSON.stringify(trace), /Working|private/)
+    const counts = { requests: 1 + Number(retry), commits: 1, retries: Number(retry), batches: 1, calls: 1 }
+    return settled() ? deliveryCounts(trace, counts) : null
+  }
+  assert.equal(replay([delta, call, call, close(1, tool), finish]).liveBefore, 1)
+  assert.equal(replay([close(0, publicText), close(1, tool), finish]).closeOnlyBefore, 1)
+  assert.equal(replay([call, finish], { indexes: [1, 2], end: 3 }), null, 'missing first delta')
+  assert.equal(replay([delta, call, finish], { indexes: [0, 0, 1], end: 2 }), null, 'duplicate frame')
+  assert.equal(replay([delta, call, finish], { end: 4 }), null, 'missing last frame')
+  assert.equal(replay([delta, call, finish], { seq: 8 }), null, 'wrong durable event')
+  assert.deepEqual(replay([delta, call], { retry: true }),
+    { liveBefore: 0, savedBefore: 0, lostBefore: 0, gainedBefore: 0, closeOnlyBefore: 0 })
+  assert.equal(replay([delta, call], { retry: true, end: 3 }), null, 'retry missing a frame')
+  assert.equal(replay([delta, call]), null, 'no terminal finish for a successful reply')
+  assert.equal(replay([finish, delta, call]), null, 'no text or calls after finish')
+  assert.equal(replay([delta, call, finish, finish]), null, 'only one finish per attempt')
+  assert.equal(replay([delta, call, finish, { type: 'usage' }]), null, 'usage cannot follow finish')
+  assert.equal(replay([close(0, { type: 'text', text: '' }), delta, call, finish], { content: [tool] }), null, 'delta after close')
+  assert.equal(replay([{ type: 'block-start', index: 0, blockType: 'reasoning' }, delta, call, finish]), null, 'block type changed')
+})
+
+test('transport counters measure tool boundaries, not note quality, retries or final answers', () => {
+  const trace = ['retry', 'C/C', 'TC/TC', 'CT/CT', 'TC/C', 'CT/TC', 'ECC/TCC', 'ETC/TTC', 'T/T']
+  const counts = { requests: 9, retries: 1, commits: 8, batches: 7, calls: 8 }
+  const totals = deliveryCounts(trace, counts)
+  assert.deepEqual(totals, { liveBefore: 4, savedBefore: 4, lostBefore: 1, gainedBefore: 1, closeOnlyBefore: 1 })
+  const report = summarise([{ ...observeRun().snapshot(), ...counts, ...totals }])
+  assert.deepEqual(report.liveTextBeforeTools, [4, 7])
+  assert.deepEqual(report.savedTextBeforeTools, [4, 7])
+  assert.deepEqual(report.beforeTools, [0, 7])
+  assert.equal(deliveryCounts(trace.slice(1), counts), null)
+  assert.equal(deliveryCounts(trace, { ...counts, calls: 7 }), null)
+  for (const invalid of ['CC/C', 'C/EC', 'unexpected commit', 'C/C\n', null]) {
+    assert.equal(deliveryCounts(trace.with(1, invalid), counts), null)
+  }
+  assert.equal(summarise([observeRun().snapshot()]).lostBefore, null)
 })
 
 test('public note metrics separate missing prose, filler, late notes and timely updates without inspecting reasoning', () => {

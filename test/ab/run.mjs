@@ -42,7 +42,7 @@ function run(task) {
     let final, problem
     const abort = reason => { problem = reason; child.kill() }
     const timeout = setTimeout(() => abort('timeout'), 90000)
-    child.on('error', e => { clearTimeout(timeout); fail(e) })
+    child.on('error', () => { clearTimeout(timeout); fail(new Error('Could not start DSH CLI')) })
     child.stdin.on('error', () => {})
     child.stdin.end(task ?? '')
     let errors = ''
@@ -59,9 +59,11 @@ function run(task) {
     })
     child.on('close', code => {
       clearTimeout(timeout)
-      const diagnostic = errors.match(/\b(?:MISSING_CREDENTIAL|INVALID_CREDENTIAL|UNKNOWN_MODEL|NO_ADAPTER|[A-Z]+_[A-Z_]+|[45]\d\d)\b/)?.[0]
       if (problem || code !== 0 || /did not activate|import failed/i.test(errors) || (task && final?.reason?.kind !== 'completed')) {
-        fail(new Error(`DSH run rejected: ${problem ?? final?.reason?.error?.code ?? diagnostic ?? 'check CLI and profile'} (exit ${code})`))
+        // Provider error codes and stderr can contain arbitrary private data.
+        const known = ['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'UNKNOWN_MODEL', 'NO_ADAPTER', 'RATE_LIMIT']
+        const diagnostic = known.find(value => value === final?.reason?.error?.code)
+        fail(new Error(`DSH run rejected: ${problem ?? diagnostic ?? 'check CLI and profile'} (exit ${code})`))
       } else done({ answer: final?.text, usage: totals(usage), steps: usage.length })
     })
   })
@@ -77,6 +79,7 @@ try {
   mkdirSync(probe)
   for (const file of ['lib', 'package.json', 'cordis.patch.yml']) cpSync(join(root, file), join(plugin, file), { recursive: true })
   for (const file of ['probe.mjs', 'metrics.mjs', 'admission.mjs']) cpSync(join(here, file), join(probe, file))
+  cpSync(join(here, '..', 'stream-probe.mjs'), join(probe, 'stream-probe.mjs'))
   writeFileSync(join(probe, 'package.json'), JSON.stringify({ name: 'narration-eval-probe', type: 'module', main: 'probe.mjs' }))
   const names = variants[selection]
   const arms = Object.fromEntries(names.map(name => [name, []]))

@@ -35,11 +35,12 @@ npm test
 
 `waiting-only` 和 `update-after-wait` 区分只说「稍等」和等待语后跟具体说明的批次。`formatted-wait` 和 `literal-status` 区分强调的等待语与代码中的返回值。更新短句识别规则时，在 `test/wait-notes.mjs` 同时添加等待语和容易混淆的实质回复。软换行可以拆开短语，空行、列表项、引用和工具调用不能拼接。宿主投影、独立评测和新旧两种客户端流都用这些例子；客户端还逐字检查拆块位置，确保进度行不闪退。投影计算规则改变时要递增 `stateVersion`，避免沿用旧判定。
 
-前缀测试覆盖 `openai-completions`、`openai-responses` 和 `anthropic-messages`。每种接口分别开关加压，跑持续静默、恢复汇报后再次静默两种场景，共 12 组。每组用中文提示词，分 13 批调用 `list_agents`，再给最终答案。
+前缀测试覆盖 `openai-completions`、`openai-responses` 和 `anthropic-messages`。每种接口分别开关加压，跑四种场景，共 24 组。每批调用一次 `list_agents`。
 
+- 短任务分支共用相同的开头：首批有正文、第二批静默。`finish-at-limit` 直接回答，`cross-limit` 在第三批前给出新进展，随后回答。两组分别有 3、4 次主请求，都应从初始提示词收到下一批的规则，不能因刚好达到上限而追加提醒。
 - 正文应在工具**调用**之前，不能只看它是否早于工具**结果**。Responses 检查 `output_text` 和 `function_call` 的顺序；恢复场景第 5 批带 `phase: commentary`，第 9 批省略 `phase`、分两次发送正文。Messages 按内容块检查。Completions 第 5 批在同一帧传正文和调用，不能从回放对象的字段顺序推断实时顺序。
 - `test/stream-probe.mjs` 只装进临时测试环境。它对照主会话的实时流、提交的消息和结束帧序号，只写标记：`T` 是非空白正文，`E` 表示直到块结束才收到正文，`C` 是工具调用的开始。`TC/TC` 表示实时、提交时都先有文字；`TC/C` 表示实时有文字，提交时却没有；`CT/CT` 表示文字晚于调用。等待语也属于文字，是否算有效进展另测。`reasoning-only` 和 `reasoning-and-text` 用合成标记验证思考不计作正文。回环不能证明真实模型的遵循率或浏览器绘制时机。
-- 关闭加压：14 次请求都没有新提醒。开启加压：两种场景都在第 1、4 批后追加提醒。只有 Messages 模拟接口声明 `supportsMidConvoSystemMessages: true`，且只在恢复场景的第 8 批后多一次。第 6–8 批只有中英文等待语，不能算有效进展，第 9 批恢复后不再追加。
+- 两种长任务各跑 13 批再回答。关闭加压：14 次请求都没有新提醒。开启加压：持续静默、恢复后再次静默都在第 1、4 批后追加提醒。只有 Messages 模拟接口声明 `supportsMidConvoSystemMessages: true`，且只在恢复场景的第 8 批后多一次。第 6–8 批只有中英文等待语，不能算有效进展，第 9 批恢复后不再追加。
 - 比较指令、工具定义和每条已发送消息的摘要。Messages 仅允许上次尾消息最后一个块移除 `ephemeral` 缓存标记；不能忽略工具结果里的同名字段。原生追加的提醒必须来自 `system` 角色，不从工具参数或结果提取正文。日志不输出请求原文。测试验证的是请求序列，不是服务端命中率。
 
 设置页预览假设每批一次调用。用 `buildReminderText` 或 `buildPreview` 模拟连续静默的并行批次时，除 `silentSteps` 和累计 `toolCalls` 外，还可传 `callsBeforeLastThree`，表示最后三批之前的累计调用数；省略时按最后三批各一次计算。运行时直接按事件计数，无需推算。
@@ -58,6 +59,8 @@ npm run eval:ab -- --live /path/to/model-only.yml all
 
 - `requests` 包含重试，`retries` 统计未提交为回复的尝试。`escalatedRequests` 是带加强提醒的请求次数，`escalatedCommits` 只统计这类请求中已提交的助手消息，两者都不是新增提醒的次数。
 - `afterReminder`：带加强提醒的已提交工具批次中，工具前有有效正文的批次数 / 这类批次总数。重试失败、单独的最终回答不计。`[0, 0]` 表示没有可观察的机会，不代表提醒失效。
+- `liveTextBeforeTools`、`savedTextBeforeTools` 分别统计宿主实时流和已保存消息中，首个工具前有非空白正文的批次占比。这里包含「稍等」等应答，不能当作有效进度，也不证明浏览器已经绘制。`closeOnlyBefore` 表示调用前的文字只在内容块关闭时出现，没有非空文字增量。
+- `lostBefore` 表示实时有前置正文，保存后工具前却没有；`gainedBefore` 则相反。这只比较位置与有无，不比较原文。探针不保存文字，失败尝试不计分；帧缺失、顺序异常或成功回复缺少结束标记时拒绝该样本。
 - `openings`：3 个预设工具任务中，首批工具前有非空、非常见应答正文的任务数。`consecutiveSilence`：2 个预设长任务中，至少连续两个工具批次没有这类正文的任务数。先查 `callMismatches`、`batchMismatches` 和 `insufficientBatches`。查询依赖上一条记录的编号；即使总调用次数正确，把几次查询合并到一批也会减少汇报机会。
 - `beforeTools`：首个调用前有有效正文的批次数 / 实际批次数；`betweenBatches` 在分子和分母里都扣除每个会话的首批。没有适用批次时为 `[0, 0]`，不代表成功或失败。
 - `silentBatches` 分成互斥的三类：`noPublicText`（无非空正文）、`fillerOnly`（只有应答、等待语或符号）、`lateOnly`（第一次调用后才有有效文字）。同一批有多次调用时，不能把跨调用的文字拼成开场。

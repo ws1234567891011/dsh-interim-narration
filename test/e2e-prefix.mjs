@@ -13,8 +13,14 @@ import { findCli, installStreamProbe, isolatedEnv, removeDir, runCli } from './e
 const root = fileURLToPath(new URL('../', import.meta.url))
 // Exercise both Responses forms without adding another model request.
 const unphasedStep = 9
+const opening = '先查代理列表，再比对两次返回的数量。'
 const scenarios = [
-  // Both sequences run past batch 8. Elapsed batches alone must not rearm.
+  // Both paths open once, then call silently. The third request already has
+  // the look-ahead rule but no escalation, whether it answers or calls again.
+  { name: 'finish-at-limit', batches: 2, notes: new Map([[1, opening]]), changes: [] },
+  { name: 'cross-limit', batches: 3, notes: new Map([[1, opening],
+    [3, '前两次的数量相同，接下来核对代理状态。']]), changes: [] },
+  // Both long sequences run past batch 8. Elapsed batches alone must not rearm.
   { name: 'silent', batches: 13, notes: new Map(), changes: [1, 4] },
   {
     name: 'rearm', batches: 13, changes: [1, 4, 8],
@@ -144,6 +150,7 @@ function inspectRequest(body, api, task, notes) {
     prefix: digest([body.instructions, body.system, body.tools]),
     sections: header.includes('## 过程叙述（') && header.includes(reminderTitle),
     publicFirst: header.includes('同一次回复') && header.includes('再调用工具'),
+    lookAhead: header.split('算上下一批，本轮累计超过 2 次工具调用时').length - 1,
   }
 }
 
@@ -232,8 +239,8 @@ async function run(cli, { api, endpoint, stream, incremental }, enforce, scenari
   const { name, batches, notes } = scenario
   // Only Messages opts in to native mid-conversation system updates. The
   // other fixtures must keep both original reminders, but never get a third.
-  const changes = incremental ? scenario.changes : [1, 4]
-  const task = `Run ${batches} separate read-only tool batches for the narration prefix check.`
+  const changes = incremental ? scenario.changes : scenario.changes.slice(0, 2)
+  const task = `Run separate read-only tool batches for the narration prefix check.`
   const facts = []
   const server = http.createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url.split('?')[0] !== endpoint) {
@@ -291,6 +298,7 @@ async function run(cli, { api, endpoint, stream, incremental }, enforce, scenari
       assert.ok(current.mockModel, `${label}: unexpected model at request ${index + 1}`)
       assert.ok(current.sections, `${label}: missing initial plugin sections`)
       assert.ok(current.publicFirst, `${label}: missing public-text-first instruction`)
+      assert.equal(current.lookAhead, 2, `${label}: expected the next-batch rule in both initial sections`)
       assert.deepEqual(current.returned, Array.from({ length: index }, (_, i) => callId(i + 1)), `${label}: missing tool round trip`)
       const expectedOrder = current.returned.flatMap((_, i) => {
         const step = i + 1

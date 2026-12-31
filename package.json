@@ -1,6 +1,6 @@
 {
   "name": "dsh-interim-narration",
-  "version": "1.10.6",
+  "version": "1.10.7",
   "description": "提醒 DeepSeek Harness 的助手在调用工具前用聊天正文说明目标、进展和下一步。工具进度可单独关闭。",
   "type": "module",
   "main": "lib/index.js",

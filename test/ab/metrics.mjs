@@ -89,6 +89,35 @@ export function observeRun() {
   }
 }
 
+// Measure transport separately from usefulness. T includes acknowledgements;
+// E denotes text first seen at block close. Do not infer a browser paint.
+export function deliveryCounts(traces, counts) {
+  if (!Array.isArray(traces) || !counts || !counts.commits || traces.length !== counts.requests) return null
+  let batches = 0, calls = 0, retries = 0, commits = 0
+  let liveBefore = 0, savedBefore = 0, lostBefore = 0, gainedBefore = 0, closeOnlyBefore = 0
+  for (const trace of traces) {
+    if (trace === 'retry') { retries++; continue }
+    if (typeof trace !== 'string' || !/^[TEC]*\/[TC]*$/.test(trace)) return null
+    const [live, saved] = trace.split('/')
+    const n = saved.split('C').length - 1
+    if (live.split('C').length - 1 !== n) return null
+    commits++
+    if (!n) continue
+    batches++
+    calls += n
+    const before = live.slice(0, live.indexOf('C'))
+    const present = saved.startsWith('T')
+    if (before) liveBefore++
+    if (present) savedBefore++
+    if (before && !present) lostBefore++
+    if (!before && present) gainedBefore++
+    // Mixed E+T has a real non-empty delta before the first call as well.
+    if (before && !before.includes('T')) closeOnlyBefore++
+  }
+  if (batches !== counts.batches || calls !== counts.calls || retries !== counts.retries || commits !== counts.commits) return null
+  return { liveBefore, savedBefore, lostBefore, gainedBefore, closeOnlyBefore }
+}
+
 // The headless runner rolls retries into step_end. Missing usage is unknown,
 // not zero. totalTokens may include cached input; never add cache reads twice.
 export function totals(steps) {
@@ -111,6 +140,8 @@ export function summarise(rows) {
     requests: audited('requests'), escalatedRequests: audited('escalatedRequests'), retries: audited('retries'),
     escalatedCommits: audited('escalatedCommits'),
     afterReminder: [audited('reminderNotes'), audited('reminderBatches')],
+    liveTextBeforeTools: [audited('liveBefore'), batches], savedTextBeforeTools: [audited('savedBefore'), batches],
+    lostBefore: audited('lostBefore'), gainedBefore: audited('gainedBefore'), closeOnlyBefore: audited('closeOnlyBefore'),
     callMismatches: rows.filter(r => r.calls !== r.requiredCalls).map(r => r.id),
     batchMismatches: rows.filter(r => r.batches !== r.requiredCalls).map(r => r.id),
     openings: [toolRuns.filter(r => r.opening).length, toolRuns.length],

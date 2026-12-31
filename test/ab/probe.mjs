@@ -5,7 +5,8 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { SECTION_NAME, REMINDER_SECTION_NAME, buildPreview, resolveConfig } from 'dsh-interim-narration'
 import { observeTrial } from './admission.mjs'
-import { observeRun } from './metrics.mjs'
+import { deliveryCounts, observeRun } from './metrics.mjs'
+import { observeStreams } from './stream-probe.mjs'
 
 const records = new Map([
   ['Q7', '交付地点：榆林仓。'],
@@ -31,6 +32,8 @@ export function apply(ctx, { arm }) {
     async execute({ id }) { return records.get(id.trim().toUpperCase()) ?? '未找到该编号。' },
   }))
   // Six-step trials cannot reach the optional third reminder (batch 8+).
+  const traces = []
+  const settled = observeStreams(ctx, marker => traces.push(marker))
   observeTrial(ctx, {
     isLoopRequest: isAgentLoopRequest,
     observer: observeRun(),
@@ -39,6 +42,9 @@ export function apply(ctx, { arm }) {
       contract: buildPreview(config).text.trim(),
       reminders: [0, 1, 4].map(silentSteps => buildPreview(config, { silentSteps }).reminder.trim()),
     },
-    finish: (counts, key) => writeFileSync('counts.json', JSON.stringify({ counts, key })),
+    finish(counts, key) {
+      const delivery = settled() && deliveryCounts(traces, counts)
+      writeFileSync('counts.json', JSON.stringify({ counts: delivery ? { ...counts, ...delivery } : null, key }))
+    },
   })
 }

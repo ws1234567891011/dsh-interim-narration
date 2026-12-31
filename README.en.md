@@ -93,7 +93,9 @@ The fields you'll actually touch:
 | `escalateAfter` | 1 | How many silent steps before it gets sharper; 1 is the most eager |
 | `subagents` | inherit | Whether helper (subagent) sessions narrate too; "skip" keeps it on the main agent |
 
-By default, the assistant can say “I’ll compare the amounts in the two spreadsheets”, read both, then give the differences. It need not narrate each read. With the opening off, the same short task needs no progress notes.
+The default limit is two calls. If reading two spreadsheets settles the question, the assistant can answer straight away. If it needs a third lookup, the prompt asks it to share any new finding **before** calling the tool: “The totals differ by 30 yuan. I’ll check the extra payment.” One note covers a whole batch, even when several calls run in parallel.
+
+The limit counts calls made this turn plus the calls planned for the next batch. The opening has its own switch. With it off, a short task can skip progress notes entirely. Whether you receive the prose still depends on the model and the service you use.
 
 The plugin counts top-level calls recorded by DSH. Three calls in one step count as three calls but one batch. A single wrapper counts once, regardless of its internals. An opening must precede the first call. “Working on it. Please wait.” doesn't count, but “Invoice 3 is missing” does. Even a late note after a call breaks the countdown to the second reminder without counting as an opening. The plugin can recognise some common fillers, not judge the quality of a note.
 
